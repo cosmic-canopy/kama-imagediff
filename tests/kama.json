@@ -1,0 +1,16 @@
+{
+  "name": "imagedifftests",
+  "version": "0.1.0",
+  "kind": "executable",
+  "kama": ">=0.9.978",
+  "description": "@kama/imagediff's tests: every comparison held to its answer, on every leg",
+  "entry": "src/main.kama",
+  "emSettings": { "ALLOW_MEMORY_GROWTH": 1 },
+  "modules": {
+    ".": { "visibility": "internal" }
+  },
+  "dependencies": {
+    "@kama/imagediff": { "path": ".." },
+    "@kama/image": { "path": "../../kama-image" }
+  }
+}

@@ -1,0 +1,28 @@
+// @kama/imagediff's tests, one program: every case counted, every failure printed as one `FAIL <name>: <why>` line,
+// and the last line the count the gate reads, `imagediff tests: <n> cases, <f> failed`.
+
+import { core::println };
+export { Run };
+
+type resource Run {
+    int32 cases;
+    int32 failed;
+
+    public ctor make() { this.cases = 0; this.failed = 0; }
+    public fn void pass() { this.cases = this.cases + 1; }
+    public fn void fail(const ref string name, const ref string why) {
+        this.cases = this.cases + 1;
+        this.failed = this.failed + 1;
+        println(s: "FAIL ${name}: ${why}");
+    }
+    public const fn int32 failures() { return this.failed; }
+    public const fn int32 count() { return this.cases; }
+}
+
+fn uint8 main() {
+    Run run = Run.make();
+    int32 n = run.count();
+    int32 f = run.failures();
+    println(s: "imagediff tests: ${n} cases, ${f} failed");
+    return f == 0 ? 0 : 1;
+}
