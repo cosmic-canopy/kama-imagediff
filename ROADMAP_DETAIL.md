@@ -13,8 +13,9 @@ mutation.
 <a id="publish"></a>
 ## DIFF-11: the first publish
 
+kama ruled `@kama/imagediff` first-party on 2026-11-20 (kama `b9d0e2bc`, its `docs/packages.md`), at the owner's
+request, as it ruled `@kama/image`.
+
 **What it needs:**
-- kama's ruling on whether `@kama/imagediff` is first-party, as kama ruled `@kama/image`. The owner relays the
-  question;
 - `tests/` green on every target the package claims;
 - the README and the description written for the registry.

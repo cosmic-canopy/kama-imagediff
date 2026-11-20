@@ -37,4 +37,4 @@ tests need next is built as a program needs it, from the rows below.
 
 | id | item | why |
 |---|---|---|
-| DIFF-11 | **The first publish**, once kama has ruled and the tests are green on every target the package claims | [detail](ROADMAP_DETAIL.md#publish) |
+| DIFF-11 | **The first publish**, once the tests are green on every target the package claims | [detail](ROADMAP_DETAIL.md#publish) |

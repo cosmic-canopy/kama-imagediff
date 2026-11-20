@@ -31,8 +31,8 @@ them ([ROADMAP.md](ROADMAP.md)).
 **On a fresh machine, run `tools/fetch-flip.sh` once** before the gate: it fetches NVIDIA's own test pair, which the
 tests hold the port's mean to, and `FLIP.h`, which `tools/reference/run.sh` compiles into the reference program. The
 reference program is run by hand, after a change to the test pairs or to the reference itself, and what it writes is
-committed. Whether it is a first-party package is kama's to rule; the owner relays the request kyoten drafted
-(`../kyoten/.scratch/s41/imagediff-ruling-request.md`, machine-local).
+committed. kama ruled it a first-party package on 2026-11-20 (kama `b9d0e2bc`, its `docs/packages.md`), at the owner's
+request.
 
 ## Decided
 
