@@ -1,0 +1,490 @@
+// The exact comparison's cases: every verdict, at every pixel format, and its words.
+
+import { std::collections::FixedArray, std::collections::DynamicArray, image::Image, image::PixelFormat, image::AlphaMode, image::ColorSpace,
+         image::Primaries, image::Transfer, image::ImageError,
+         imagediff::compareExact, imagediff::ExactDiff, imagediff::ExactVerdict, imagediff::PixelAt, Run };
+export { exactCases, img8, img16, imgF32, pattern8 };
+
+// An 8-bit image of `samples`, or a 1x1 R8 image when it cannot be made (which every case then fails).
+fn Image img8(isize width, isize height, PixelFormat format, AlphaMode alpha, ColorSpace space,
+              const ref FixedArray<uint8> samples) {
+    FixedArray<uint8> s = copy samples;
+    Result<Image, ImageError> r = Image.fromSamples8(width: width, height: height, format: format, alpha: alpha,
+                                                     colorSpace: space, samples: give s);
+    return match (give r) {
+        case Ok(value: made): give made;
+        case Err(error: e): img8(width: 1, height: 1, format: PixelFormat::R8Unorm, alpha: AlphaMode::Opaque,
+                                 space: ColorSpace.srgb(), samples: FixedArray.make(size: 1));
+    };
+}
+
+fn Image img16(isize width, isize height, PixelFormat format, AlphaMode alpha, const ref FixedArray<uint16> samples) {
+    FixedArray<uint16> s = copy samples;
+    Result<Image, ImageError> r = Image.fromSamples16(width: width, height: height, format: format, alpha: alpha,
+                                                      colorSpace: ColorSpace.srgb(), samples: give s);
+    return match (give r) {
+        case Ok(value: made): give made;
+        case Err(error: e): img8(width: 1, height: 1, format: PixelFormat::R8Unorm, alpha: AlphaMode::Opaque,
+                                 space: ColorSpace.srgb(), samples: FixedArray.make(size: 1));
+    };
+}
+
+fn Image imgF32(isize width, isize height, AlphaMode alpha, const ref FixedArray<float32> samples) {
+    FixedArray<float32> s = copy samples;
+    Result<Image, ImageError> r = Image.fromSamplesF32(width: width, height: height, format: PixelFormat::Rgba32Float,
+                                                       alpha: alpha, colorSpace: ColorSpace.srgb(), samples: give s);
+    return match (give r) {
+        case Ok(value: made): give made;
+        case Err(error: e): img8(width: 1, height: 1, format: PixelFormat::R8Unorm, alpha: AlphaMode::Opaque,
+                                 space: ColorSpace.srgb(), samples: FixedArray.make(size: 1));
+    };
+}
+
+// `n` samples, each a different value, none of them 0 or 255.
+fn FixedArray<uint8> pattern8(isize n) {
+    FixedArray<uint8> s = FixedArray.make(size: n);
+    for (isize i = 0; i < n; i = i + 1) { s[i] = truncate<uint8>(1 + (i * 37) % 253); }
+    return s;
+}
+
+fn string verdictName(ExactVerdict v) {
+    return match (v) {
+        case Same: "Same";
+        case SizeDiffers: "SizeDiffers";
+        case FormatDiffers: "FormatDiffers";
+        case ColorSpaceDiffers: "ColorSpaceDiffers";
+        case AlphaDiffers: "AlphaDiffers";
+        case PixelsDiffer: "PixelsDiffer";
+        case _: "a verdict these tests do not name";
+    };
+}
+
+// "" when the answer is `want`, with `count` pixels differing, the first at (x, y) (when count > 0).
+fn string answered(const ref ExactDiff d, ExactVerdict want, isize count, isize x, isize y) {
+    string got = verdictName(v: d.verdict());
+    string wanted = verdictName(v: want);
+    if (d.verdict() != want) { return "the verdict is " + got + ", not " + wanted + ": '" + d.message() + "'"; }
+    if (d.isSame() != (want == ExactVerdict::Same)) { return "isSame() disagrees with the verdict " + got; }
+    isize n = d.differing();
+    if (n != count) { return "${n} pixels differ, not ${count}"; }
+    Optional<PixelAt> at = d.first();
+    return match (at) {
+        case Some(value: p): {
+            isize px = p.x;
+            isize py = p.y;
+            := count > 0 && px == x && py == y ? "" : "the first differing pixel is (${px}, ${py}), not (${x}, ${y})";
+        }
+        case None: count == 0 ? "" : "no first differing pixel is given";
+    };
+}
+
+fn void check(ref Run run, const ref string name, const ref string why) {
+    if (why.isEmpty()) { run.pass(); } else { run.fail(name: name, why: why); }
+}
+
+// "" when the first differing pixel's samples are `ref` in the reference and `test` in the test, channel by channel.
+fn string samplesAre(const ref ExactDiff d, const ref InlineArray<float64>#(4) want, const ref InlineArray<float64>#(4) got,
+                     isize channels) {
+    isize n = d.channels();
+    if (n != channels) { return "a pixel holds ${n} samples, not ${channels}"; }
+    string bad = "";
+    for (isize c = 0; c < channels; c = c + 1) {
+        float64 r = d.referenceSample(channel: c);
+        float64 t = d.testSample(channel: c);
+        float64 wr = want[c];
+        float64 wt = got[c];
+        if (r != wr) { bad = bad + " the reference's channel ${c} is ${r}, not ${wr};"; }
+        if (t != wt) { bad = bad + " the test's channel ${c} is ${t}, not ${wt};"; }
+    }
+    return bad;
+}
+
+fn void exactCases(ref Run run) {
+    isize w = 5;
+    isize h = 3;
+    FixedArray<uint8> plain = pattern8(n: w * h * 4);
+    Image golden = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                        space: ColorSpace.srgb(), samples: plain);
+
+    {
+        Image same = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                          space: ColorSpace.srgb(), samples: plain);
+        ExactDiff d = compareExact(reference: golden, test: same);
+        check(run: ref run, name: "exact: two images of the same samples are the same, with no pixel differing",
+              why: answered(d: d, want: ExactVerdict::Same, count: 0, x: 0, y: 0));
+        string m = d.message();
+        check(run: ref run, name: "exact: the same images say so in words",
+              why: m == "the images are the same" ? "" : "it says '" + m + "'");
+    }
+    {
+        // pixel (3, 1)'s blue one step off
+        FixedArray<uint8> s = copy plain;
+        isize at = (1 * w + 3) * 4 + 2;
+        s[at] = s[at] ^ 1ui8;
+        Image off = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                         space: ColorSpace.srgb(), samples: s);
+        ExactDiff d = compareExact(reference: golden, test: off);
+        check(run: ref run, name: "exact: one pixel's blue one step off differs there, and nowhere else",
+              why: answered(d: d, want: ExactVerdict::PixelsDiffer, count: 1, x: 3, y: 1));
+        isize p = (1 * w + 3) * 4;
+        InlineArray<float64>#(4) want = [cast<float64>(plain[p]), cast<float64>(plain[p + 1]), cast<float64>(plain[p + 2]),
+                                         cast<float64>(plain[p + 3])];
+        InlineArray<float64>#(4) got = [cast<float64>(s[p]), cast<float64>(s[p + 1]), cast<float64>(s[p + 2]),
+                                        cast<float64>(s[p + 3])];
+        check(run: ref run, name: "exact: the first differing pixel's samples are each image's, all four channels",
+              why: samplesAre(d: d, want: want, got: got, channels: 4));
+        string m = d.message();
+        isize r0 = cast<isize>(plain[p]);
+        isize r1 = cast<isize>(plain[p + 1]);
+        isize r2 = cast<isize>(plain[p + 2]);
+        isize r3 = cast<isize>(plain[p + 3]);
+        isize t2 = cast<isize>(s[p + 2]);
+        string words = "1 of its 15 pixels differ, the first at (3, 1): the test's ${r0} ${r1} ${t2} ${r3}, the reference's ${r0} ${r1} ${r2} ${r3}";
+        check(run: ref run, name: "exact: differing pixels are said in words: how many of how many, where the first is, and both its samples",
+              why: m == words ? "" : "it says '" + m + "', not '" + words + "'");
+    }
+    {
+        // pixel (0, 2)'s alpha one step off
+        FixedArray<uint8> s = copy plain;
+        isize at = (2 * w + 0) * 4 + 3;
+        s[at] = s[at] ^ 1ui8;
+        Image off = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                         space: ColorSpace.srgb(), samples: s);
+        ExactDiff d = compareExact(reference: golden, test: off);
+        check(run: ref run, name: "exact: one pixel's alpha alone one step off differs there",
+              why: answered(d: d, want: ExactVerdict::PixelsDiffer, count: 1, x: 0, y: 2));
+    }
+    {
+        // the last pixel, and only it
+        FixedArray<uint8> s = copy plain;
+        isize at = (w * h - 1) * 4;
+        s[at] = s[at] ^ 0x80ui8;
+        Image off = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                         space: ColorSpace.srgb(), samples: s);
+        ExactDiff d = compareExact(reference: golden, test: off);
+        check(run: ref run, name: "exact: the last pixel's red alone differing is found, at the bottom right",
+              why: answered(d: d, want: ExactVerdict::PixelsDiffer, count: 1, x: w - 1, y: h - 1));
+    }
+    {
+        // two pixels: (4, 0), and (0, 1) after it in row order
+        FixedArray<uint8> s = copy plain;
+        s[(0 * w + 4) * 4 + 1] = s[(0 * w + 4) * 4 + 1] ^ 4ui8;
+        s[(1 * w + 0) * 4] = s[(1 * w + 0) * 4] ^ 4ui8;
+        Image off = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                         space: ColorSpace.srgb(), samples: s);
+        ExactDiff d = compareExact(reference: golden, test: off);
+        check(run: ref run, name: "exact: the first differing pixel is the first in row order, the end of a row before the next row's start",
+              why: answered(d: d, want: ExactVerdict::PixelsDiffer, count: 2, x: 4, y: 0));
+    }
+    {
+        // upside down: the first and last rows differ, the middle row is the same
+        FixedArray<uint8> s = copy plain;
+        for (isize y = 0; y < h; y = y + 1) {
+            for (isize i = 0; i < w * 4; i = i + 1) { s[y * w * 4 + i] = plain[(h - 1 - y) * w * 4 + i]; }
+        }
+        Image flipped = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                             space: ColorSpace.srgb(), samples: s);
+        ExactDiff d = compareExact(reference: golden, test: flipped);
+        check(run: ref run, name: "exact: an image upside down differs in its first and last rows, 10 pixels from (0, 0)",
+              why: answered(d: d, want: ExactVerdict::PixelsDiffer, count: 10, x: 0, y: 0));
+    }
+    {
+        FixedArray<uint8> s = pattern8(n: (w - 1) * h * 4);
+        Image narrower = img8(width: w - 1, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                              space: ColorSpace.srgb(), samples: s);
+        ExactDiff d = compareExact(reference: narrower, test: golden);
+        string m = d.message();
+        string why = answered(d: d, want: ExactVerdict::SizeDiffers, count: 0, x: 0, y: 0);
+        if (why.isEmpty() && m != "the reference is 4x3, the test 5x3") { why = "it says '" + m + "'"; }
+        check(run: ref run, name: "exact: images of different sizes differ in size, naming both", why: why);
+        FixedArray<uint8> t = pattern8(n: w * (h + 1) * 4);
+        Image taller = img8(width: w, height: h + 1, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                            space: ColorSpace.srgb(), samples: t);
+        ExactDiff e = compareExact(reference: golden, test: taller);
+        check(run: ref run, name: "exact: images of the same width and different heights differ in size",
+              why: answered(d: e, want: ExactVerdict::SizeDiffers, count: 0, x: 0, y: 0));
+    }
+    {
+        // a 16-bit image of the same picture: another format, never converted
+        FixedArray<uint16> wide = FixedArray.make(size: w * h * 4);
+        for (isize i = 0; i < wide.length(); i = i + 1) { wide[i] = cast<uint16>(plain[i]) * 257ui16; }
+        Image deep = img16(width: w, height: h, format: PixelFormat::Rgba16Unorm, alpha: AlphaMode::Straight, samples: wide);
+        ExactDiff d = compareExact(reference: deep, test: golden);
+        string m = d.message();
+        string why = answered(d: d, want: ExactVerdict::FormatDiffers, count: 0, x: 0, y: 0);
+        if (why.isEmpty() && m != "the reference is Rgba16Unorm, the test Rgba8Unorm") { why = "it says '" + m + "'"; }
+        check(run: ref run, name: "exact: a 16-bit image of the same picture differs in format, naming both, never converted",
+              why: why);
+    }
+    {
+        // the same samples in linear sRGB: another picture
+        Image linear = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                            space: ColorSpace.linearSrgb(), samples: plain);
+        ExactDiff d = compareExact(reference: golden, test: linear);
+        string m = d.message();
+        string want = "the reference's colour space is BT.709 primaries with the sRGB transfer, the test's BT.709 primaries with a linear transfer";
+        string why = answered(d: d, want: ExactVerdict::ColorSpaceDiffers, count: 0, x: 0, y: 0);
+        if (why.isEmpty() && m != want) { why = "it says '" + m + "'"; }
+        check(run: ref run, name: "exact: the same samples in another colour space differ in colour space, naming both", why: why);
+    }
+    {
+        // Display P3's primaries with sRGB's transfer
+        ColorSpace p3 = ColorSpace.make(primaries: Primaries::DisplayP3, transfer: Transfer::Srgb);
+        Image wide = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight, space: p3,
+                          samples: plain);
+        ExactDiff d = compareExact(reference: golden, test: wide);
+        check(run: ref run, name: "exact: the same samples with other primaries differ in colour space",
+              why: answered(d: d, want: ExactVerdict::ColorSpaceDiffers, count: 0, x: 0, y: 0));
+    }
+    {
+        // an ICC profile describes both: its bytes are the colour space
+        ColorSpace icc = ColorSpace.make(primaries: Primaries::IccProfile, transfer: Transfer::IccProfile);
+        Image a = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight, space: icc, samples: plain);
+        Image b = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight, space: icc, samples: plain);
+        Image c = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight, space: icc, samples: plain);
+        DynamicArray<uint8> one = DynamicArray.empty();
+        DynamicArray<uint8> same = DynamicArray.empty();
+        DynamicArray<uint8> other = DynamicArray.empty();
+        for (isize i = 0; i < 40; i = i + 1) {
+            one.add(item: truncate<uint8>(i));
+            same.add(item: truncate<uint8>(i));
+            other.add(item: truncate<uint8>(i == 39 ? 0 : i));
+        }
+        a.setIccProfile(name: "one", profile: give one);
+        b.setIccProfile(name: "another name", profile: give same);
+        c.setIccProfile(name: "one", profile: give other);
+        ExactDiff d = compareExact(reference: a, test: b);
+        check(run: ref run, name: "exact: two images an ICC profile of the same bytes describes are the same, whatever its name",
+              why: answered(d: d, want: ExactVerdict::Same, count: 0, x: 0, y: 0));
+        ExactDiff e = compareExact(reference: a, test: c);
+        check(run: ref run, name: "exact: two ICC profiles differing in their last byte differ in colour space",
+              why: answered(d: e, want: ExactVerdict::ColorSpaceDiffers, count: 0, x: 0, y: 0));
+    }
+    {
+        // two gammas: the gamma is part of a Gamma transfer, and nothing of sRGB's
+        ColorSpace g1 = ColorSpace.make(primaries: Primaries::Bt709, transfer: Transfer::Gamma);
+        g1.gamma = 45455ui32;
+        ColorSpace g2 = ColorSpace.make(primaries: Primaries::Bt709, transfer: Transfer::Gamma);
+        g2.gamma = 50000ui32;
+        Image a = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight, space: g1, samples: plain);
+        Image b = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight, space: g2, samples: plain);
+        ExactDiff d = compareExact(reference: a, test: b);
+        check(run: ref run, name: "exact: two gamma transfers of different gammas differ in colour space",
+              why: answered(d: d, want: ExactVerdict::ColorSpaceDiffers, count: 0, x: 0, y: 0));
+        ColorSpace s1 = ColorSpace.srgb();
+        s1.gamma = 45455ui32;
+        Image c = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight, space: s1, samples: plain);
+        ExactDiff e = compareExact(reference: golden, test: c);
+        check(run: ref run, name: "exact: a gamma beside the sRGB transfer, which it does not describe, changes nothing",
+              why: answered(d: e, want: ExactVerdict::Same, count: 0, x: 0, y: 0));
+    }
+    {
+        // custom primaries: their chromaticities are part of the colour space
+        ColorSpace c1 = ColorSpace.make(primaries: Primaries::Custom, transfer: Transfer::Srgb);
+        c1.chromaticities.redX = 64000;
+        ColorSpace c2 = ColorSpace.make(primaries: Primaries::Custom, transfer: Transfer::Srgb);
+        c2.chromaticities.redX = 64001;
+        Image a = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight, space: c1, samples: plain);
+        Image b = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight, space: c2, samples: plain);
+        ExactDiff d = compareExact(reference: a, test: b);
+        check(run: ref run, name: "exact: custom primaries one red x apart differ in colour space",
+              why: answered(d: d, want: ExactVerdict::ColorSpaceDiffers, count: 0, x: 0, y: 0));
+    }
+    {
+        // an opaque image, held to one of the same samples with its alpha straight and every alpha 255
+        FixedArray<uint8> s = copy plain;
+        for (isize i = 3; i < s.length(); i = i + 4) { s[i] = 255ui8; }
+        Image opaque = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque,
+                            space: ColorSpace.srgb(), samples: s);
+        Image straight = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                              space: ColorSpace.srgb(), samples: s);
+        Image premultiplied = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Premultiplied,
+                                   space: ColorSpace.srgb(), samples: s);
+        ExactDiff d = compareExact(reference: opaque, test: straight);
+        check(run: ref run, name: "exact: opaque and straight alpha are the same picture where every alpha is 255",
+              why: answered(d: d, want: ExactVerdict::Same, count: 0, x: 0, y: 0));
+        ExactDiff e = compareExact(reference: straight, test: premultiplied);
+        check(run: ref run, name: "exact: straight and premultiplied alpha are the same picture where every alpha is 255",
+              why: answered(d: e, want: ExactVerdict::Same, count: 0, x: 0, y: 0));
+        // one alpha below 255, in the test alone
+        FixedArray<uint8> t = copy s;
+        t[(2 * w + 4) * 4 + 3] = 254ui8;
+        Image seeThrough = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Premultiplied,
+                                space: ColorSpace.srgb(), samples: t);
+        ExactDiff f = compareExact(reference: straight, test: seeThrough);
+        string m = f.message();
+        string why = answered(d: f, want: ExactVerdict::AlphaDiffers, count: 0, x: 0, y: 0);
+        if (why.isEmpty() && !m.contains(substring: "the reference's alpha is straight, the test's premultiplied")) {
+            why = "it says '" + m + "'";
+        }
+        check(run: ref run, name: "exact: straight and premultiplied alpha differ in alpha once the test holds an alpha below 255, naming both",
+              why: why);
+        // one alpha below 255, in the reference alone
+        Image seeThroughStraight = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                                        space: ColorSpace.srgb(), samples: t);
+        ExactDiff g = compareExact(reference: seeThroughStraight, test: opaque);
+        check(run: ref run, name: "exact: straight and opaque alpha differ in alpha once the reference holds an alpha below 255",
+              why: answered(d: g, want: ExactVerdict::AlphaDiffers, count: 0, x: 0, y: 0));
+        // the same mode: alpha is compared as a sample
+        ExactDiff k = compareExact(reference: straight, test: seeThroughStraight);
+        check(run: ref run, name: "exact: two images of the same alpha mode compare their alphas as samples",
+              why: answered(d: k, want: ExactVerdict::PixelsDiffer, count: 1, x: 4, y: 2));
+    }
+    {
+        // a format with no alpha channel holds no transparency, whatever its alpha mode says
+        FixedArray<uint8> s = pattern8(n: w * h);
+        Image a = img8(width: w, height: h, format: PixelFormat::R8Unorm, alpha: AlphaMode::Opaque, space: ColorSpace.srgb(), samples: s);
+        Image b = img8(width: w, height: h, format: PixelFormat::R8Unorm, alpha: AlphaMode::Straight, space: ColorSpace.srgb(), samples: s);
+        ExactDiff d = compareExact(reference: a, test: b);
+        check(run: ref run, name: "exact: a grey image with no alpha channel is the same picture in any alpha mode",
+              why: answered(d: d, want: ExactVerdict::Same, count: 0, x: 0, y: 0));
+        FixedArray<uint8> t = pattern8(n: w * h * 2);
+        t[(1 * w + 2) * 2 + 1] = 200ui8;
+        Image c = img8(width: w, height: h, format: PixelFormat::Rg8Unorm, alpha: AlphaMode::Straight, space: ColorSpace.srgb(), samples: t);
+        Image e = img8(width: w, height: h, format: PixelFormat::Rg8Unorm, alpha: AlphaMode::Premultiplied, space: ColorSpace.srgb(), samples: t);
+        ExactDiff f = compareExact(reference: c, test: e);
+        check(run: ref run, name: "exact: a grey image's second channel is its alpha, so modes differ once it is below 255",
+              why: answered(d: f, want: ExactVerdict::AlphaDiffers, count: 0, x: 0, y: 0));
+    }
+    formatCases(run: ref run, w: w, h: h);
+}
+
+// One pixel differing at the bottom right, in every format: found, with its samples as numbers.
+fn void formatCases(ref Run run, isize w, isize h) {
+    {
+        FixedArray<uint8> s = pattern8(n: w * h);
+        FixedArray<uint8> t = copy s;
+        t[w * h - 1] = t[w * h - 1] ^ 1ui8;
+        Image a = img8(width: w, height: h, format: PixelFormat::R8Unorm, alpha: AlphaMode::Opaque, space: ColorSpace.srgb(), samples: s);
+        Image b = img8(width: w, height: h, format: PixelFormat::R8Unorm, alpha: AlphaMode::Opaque, space: ColorSpace.srgb(), samples: t);
+        ExactDiff d = compareExact(reference: a, test: b);
+        InlineArray<float64>#(4) want = [cast<float64>(s[w * h - 1]), 0.0, 0.0, 0.0];
+        InlineArray<float64>#(4) got = [cast<float64>(t[w * h - 1]), 0.0, 0.0, 0.0];
+        string why = answered(d: d, want: ExactVerdict::PixelsDiffer, count: 1, x: w - 1, y: h - 1);
+        if (why.isEmpty()) { why = samplesAre(d: d, want: want, got: got, channels: 1); }
+        check(run: ref run, name: "exact: R8Unorm, one sample a step off, found with its one sample", why: why);
+    }
+    {
+        FixedArray<uint8> s = pattern8(n: w * h * 2);
+        FixedArray<uint8> t = copy s;
+        t[w * h * 2 - 1] = t[w * h * 2 - 1] ^ 2ui8;
+        Image a = img8(width: w, height: h, format: PixelFormat::Rg8Unorm, alpha: AlphaMode::Straight, space: ColorSpace.srgb(), samples: s);
+        Image b = img8(width: w, height: h, format: PixelFormat::Rg8Unorm, alpha: AlphaMode::Straight, space: ColorSpace.srgb(), samples: t);
+        ExactDiff d = compareExact(reference: a, test: b);
+        InlineArray<float64>#(4) want = [cast<float64>(s[w * h * 2 - 2]), cast<float64>(s[w * h * 2 - 1]), 0.0, 0.0];
+        InlineArray<float64>#(4) got = [cast<float64>(t[w * h * 2 - 2]), cast<float64>(t[w * h * 2 - 1]), 0.0, 0.0];
+        string why = answered(d: d, want: ExactVerdict::PixelsDiffer, count: 1, x: w - 1, y: h - 1);
+        if (why.isEmpty()) { why = samplesAre(d: d, want: want, got: got, channels: 2); }
+        check(run: ref run, name: "exact: Rg8Unorm, one alpha a step off, found with both samples", why: why);
+    }
+    InlineArray<PixelFormat>#(3) unorm16 = [PixelFormat::R16Unorm, PixelFormat::Rg16Unorm, PixelFormat::Rgba16Unorm];
+    InlineArray<string>#(3) names = ["R16Unorm", "Rg16Unorm", "Rgba16Unorm"];
+    for (isize k = 0; k < 3; k = k + 1) {
+        PixelFormat f = unorm16[k];
+        isize n = f.channels();
+        FixedArray<uint16> s = FixedArray.make(size: w * h * n);
+        for (isize i = 0; i < s.length(); i = i + 1) { s[i] = truncate<uint16>(1000 + i * 1009); }
+        for (isize i = n - 1; i < s.length(); i = i + n) { if (n > 1) { s[i] = 65535ui16; } }
+        FixedArray<uint16> t = copy s;
+        // the last pixel's first sample, off in its lowest bit: what an 8-bit view would lose
+        isize at = (w * h - 1) * n;
+        t[at] = t[at] ^ 1ui16;
+        Image a = img16(width: w, height: h, format: f, alpha: AlphaMode::Straight, samples: s);
+        Image b = img16(width: w, height: h, format: f, alpha: AlphaMode::Straight, samples: t);
+        ExactDiff d = compareExact(reference: a, test: b);
+        InlineArray<float64>#(4) want = [0.0, 0.0, 0.0, 0.0];
+        InlineArray<float64>#(4) got = [0.0, 0.0, 0.0, 0.0];
+        for (isize c = 0; c < n; c = c + 1) { want[c] = cast<float64>(s[at + c]); got[c] = cast<float64>(t[at + c]); }
+        string why = answered(d: d, want: ExactVerdict::PixelsDiffer, count: 1, x: w - 1, y: h - 1);
+        if (why.isEmpty()) { why = samplesAre(d: d, want: want, got: got, channels: n); }
+        check(run: ref run, name: "exact: " + names[k] + ", one sample off in its lowest bit, found with its samples as integers",
+              why: why);
+        // a 16-bit alpha of 65,535 is its maximum: straight and opaque agree; 65,534 is not
+        if (n > 1) {
+            Image o = img16(width: w, height: h, format: f, alpha: AlphaMode::Opaque, samples: s);
+            ExactDiff e = compareExact(reference: a, test: o);
+            check(run: ref run, name: "exact: " + names[k] + ", straight and opaque agree where every alpha is 65,535",
+                  why: answered(d: e, want: ExactVerdict::Same, count: 0, x: 0, y: 0));
+            FixedArray<uint16> u = copy s;
+            u[n - 1] = 65534ui16;
+            Image us = img16(width: w, height: h, format: f, alpha: AlphaMode::Straight, samples: u);
+            ExactDiff g = compareExact(reference: us, test: o);
+            check(run: ref run, name: "exact: " + names[k] + ", straight and opaque differ once an alpha is 65,534",
+                  why: answered(d: g, want: ExactVerdict::AlphaDiffers, count: 0, x: 0, y: 0));
+        }
+    }
+    {
+        // half floats: 1.0 (0x3C00), 0.5 (0x3800), -2.0 (0xC000) and the smallest subnormal (0x0001, 2^-24)
+        FixedArray<uint16> s = FixedArray.make(size: w * h * 4);
+        for (isize i = 0; i < s.length(); i = i + 1) { s[i] = 0x3C00ui16; }
+        FixedArray<uint16> t = copy s;
+        isize at = (w * h - 1) * 4;
+        t[at] = 0x3800ui16;
+        t[at + 1] = 0xC000ui16;
+        t[at + 2] = 0x0001ui16;
+        Image a = img16(width: w, height: h, format: PixelFormat::Rgba16Float, alpha: AlphaMode::Straight, samples: s);
+        Image b = img16(width: w, height: h, format: PixelFormat::Rgba16Float, alpha: AlphaMode::Straight, samples: t);
+        ExactDiff d = compareExact(reference: a, test: b);
+        InlineArray<float64>#(4) want = [1.0, 1.0, 1.0, 1.0];
+        InlineArray<float64>#(4) got = [0.5, -2.0, 0.000000059604644775390625, 1.0];
+        string why = answered(d: d, want: ExactVerdict::PixelsDiffer, count: 1, x: w - 1, y: h - 1);
+        if (why.isEmpty()) { why = samplesAre(d: d, want: want, got: got, channels: 4); }
+        check(run: ref run, name: "exact: Rgba16Float, one pixel off, found with its halves as their values, a subnormal's too",
+              why: why);
+        // a half's alpha of 1.0 is its maximum: straight and opaque agree
+        Image o = img16(width: w, height: h, format: PixelFormat::Rgba16Float, alpha: AlphaMode::Opaque, samples: s);
+        ExactDiff e = compareExact(reference: a, test: o);
+        check(run: ref run, name: "exact: Rgba16Float, straight and opaque agree where every alpha is 1.0",
+              why: answered(d: e, want: ExactVerdict::Same, count: 0, x: 0, y: 0));
+    }
+    {
+        FixedArray<float32> s = FixedArray.make(size: w * h * 4);
+        for (isize i = 0; i < s.length(); i = i + 1) { s[i] = 0.25f32; }
+        for (isize i = 3; i < s.length(); i = i + 4) { s[i] = 1.0f32; }
+        FixedArray<float32> t = copy s;
+        isize at = (w * h - 1) * 4;
+        t[at] = 0.75f32;
+        Image a = imgF32(width: w, height: h, alpha: AlphaMode::Straight, samples: s);
+        Image b = imgF32(width: w, height: h, alpha: AlphaMode::Straight, samples: t);
+        ExactDiff d = compareExact(reference: a, test: b);
+        InlineArray<float64>#(4) want = [0.25, 0.25, 0.25, 1.0];
+        InlineArray<float64>#(4) got = [0.75, 0.25, 0.25, 1.0];
+        string why = answered(d: d, want: ExactVerdict::PixelsDiffer, count: 1, x: w - 1, y: h - 1);
+        if (why.isEmpty()) { why = samplesAre(d: d, want: want, got: got, channels: 4); }
+        check(run: ref run, name: "exact: Rgba32Float, one sample off, found with its values", why: why);
+        string m = d.message();
+        check(run: ref run, name: "exact: Rgba32Float, a differing pixel's samples are said as their values, not as integers",
+              why: m.contains(substring: "the test's 0.75 0.25 0.25 1, the reference's 0.25 0.25 0.25 1")
+                  ? "" : "it says '" + m + "'");
+        // a float alpha of 1.0 is its maximum: straight and opaque agree
+        Image o = imgF32(width: w, height: h, alpha: AlphaMode::Opaque, samples: s);
+        ExactDiff q = compareExact(reference: a, test: o);
+        check(run: ref run, name: "exact: Rgba32Float, straight and opaque agree where every alpha is 1.0",
+              why: answered(d: q, want: ExactVerdict::Same, count: 0, x: 0, y: 0));
+        // compared by bits: the same NaN is the same, and +0 is not -0
+        FixedArray<float32> n1 = copy s;
+        n1[0] = bitcast<float32>(0x7FC00001ui32);
+        Image na = imgF32(width: w, height: h, alpha: AlphaMode::Straight, samples: n1);
+        Image nb = imgF32(width: w, height: h, alpha: AlphaMode::Straight, samples: n1);
+        ExactDiff e = compareExact(reference: na, test: nb);
+        check(run: ref run, name: "exact: Rgba32Float, a NaN is the same as the same NaN, compared by its bits",
+              why: answered(d: e, want: ExactVerdict::Same, count: 0, x: 0, y: 0));
+        FixedArray<float32> z1 = copy s;
+        z1[4] = 0.0f32;
+        FixedArray<float32> z2 = copy s;
+        z2[4] = -0.0f32;
+        Image za = imgF32(width: w, height: h, alpha: AlphaMode::Straight, samples: z1);
+        Image zb = imgF32(width: w, height: h, alpha: AlphaMode::Straight, samples: z2);
+        ExactDiff g = compareExact(reference: za, test: zb);
+        check(run: ref run, name: "exact: Rgba32Float, +0 and -0 differ, compared by their bits",
+              why: answered(d: g, want: ExactVerdict::PixelsDiffer, count: 1, x: 1, y: 0));
+        // a float alpha of 1.0 is its maximum; 0.999 is not
+        FixedArray<float32> u = copy s;
+        u[(1 * w + 1) * 4 + 3] = 0.999f32;
+        Image ua = imgF32(width: w, height: h, alpha: AlphaMode::Straight, samples: u);
+        Image ub = imgF32(width: w, height: h, alpha: AlphaMode::Premultiplied, samples: u);
+        ExactDiff k = compareExact(reference: ua, test: ub);
+        check(run: ref run, name: "exact: Rgba32Float, straight and premultiplied differ once an alpha is 0.999",
+              why: answered(d: k, want: ExactVerdict::AlphaDiffers, count: 0, x: 0, y: 0));
+    }
+}

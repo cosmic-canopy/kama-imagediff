@@ -10,17 +10,6 @@ refused with a typed error naming what it lacks, and options and results that gr
 is test-first: a change starts with a test that fails without it, and a case green on its first run is proved by
 mutation.
 
-<a id="exact"></a>
-## DIFF-1: the exact comparison
-
-**What drives it:** `@kama/graphics` holds a frame drawn on a software GPU to its golden byte for byte, and wrote that
-comparison twice, once in its tests' `golden.kama` and once in its `examples/cube`'s `check.kama`. Both call this
-instead, and their copies go.
-
-**What it builds:** a comparison of two images of any format that never fails: same; a size that differs; a description
-that differs (pixel format, alpha mode or colour space); or pixels that differ, with their count, where the first one
-is, and both images' samples there. Its words are what both copies say today.
-
 <a id="flip"></a>
 ## DIFF-2: FLIP, standard (LDR), on 8-bit sRGB images
 

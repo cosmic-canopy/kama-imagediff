@@ -1,0 +1,343 @@
+// The exact comparison: two images, compared as each stores them.
+//
+// It never fails. Two images of different sizes, formats or colour spaces are answered as such, as Filament's
+// `imagediff` answers `SIZE_MISMATCH`; two that agree are compared pixel by pixel, every sample by its bits, so a float
+// NaN equals the same NaN and +0 differs from -0. The answer says how many pixels differ, where the first one is in row
+// order, and both images' samples there.
+//
+// Alpha modes are compared by what they mean. Opaque, straight and premultiplied describe the same picture wherever every
+// alpha sample is at its maximum (an 8-bit 255, a 16-bit 65,535, a float 1), so two images whose modes differ are the
+// same picture when neither holds an alpha below it, and a format with no alpha channel holds none. Otherwise the modes
+// give their samples different meanings, which is answered as such.
+//
+// A colour space is its primaries and its transfer, with the gamma when the transfer is a gamma, the chromaticities when
+// the primaries are custom, and the profile's bytes when an ICC profile describes either. The rest of an image's
+// metadata (Exif, a rendering intent, cICP code points, the mastering display and content light levels) is not part of
+// the picture, and is not compared.
+
+import { image::Image, image::PixelFormat, image::AlphaMode, image::ColorSpace, image::Primaries, image::Transfer,
+         image::Chromaticities };
+export { compareExact, ExactDiff, ExactVerdict, PixelAt, formatName, colorSpaceName };
+
+// What the exact comparison found, in the order it looks: the size, the format, the colour space, the alpha modes, and
+// then the pixels.
+@nonExhaustive
+type enum ExactVerdict {
+    Same,
+    SizeDiffers,
+    FormatDiffers,
+    ColorSpaceDiffers,
+    AlphaDiffers,
+    PixelsDiffer;
+}
+
+// A pixel's place: `x` from the left, `y` from the top.
+type value PixelAt {
+    public isize x = 0;
+    public isize y = 0;
+
+    public ctor of(isize x, isize y) { this.x = x; this.y = y; }
+}
+
+// The answer of `compareExact`.
+type resource ExactDiff {
+    ExactVerdict found;
+    isize refWidth;
+    isize refHeight;
+    isize testWidth;
+    isize testHeight;
+    PixelFormat refFormat;
+    PixelFormat testFormat;
+    ColorSpace refSpace;
+    ColorSpace testSpace;
+    AlphaMode refAlpha;
+    AlphaMode testAlpha;
+    isize count;
+    Optional<PixelAt> where;
+    InlineArray<float64>#(4) refSamples;
+    InlineArray<float64>#(4) testSamples;
+
+    ctor make(const ref Image reference, const ref Image test) {
+        this.found = ExactVerdict::Same;
+        this.refWidth = reference.width();
+        this.refHeight = reference.height();
+        this.testWidth = test.width();
+        this.testHeight = test.height();
+        this.refFormat = reference.format();
+        this.testFormat = test.format();
+        this.refSpace = reference.colorSpace();
+        this.testSpace = test.colorSpace();
+        this.refAlpha = reference.alpha();
+        this.testAlpha = test.alpha();
+        this.count = 0;
+        this.where = Optional::None;
+        this.refSamples = [0.0, 0.0, 0.0, 0.0];
+        this.testSamples = [0.0, 0.0, 0.0, 0.0];
+    }
+
+    // Which way the images differ, or `Same`.
+    public const fn ExactVerdict verdict() { return this.found; }
+    public const fn bool isSame() { return this.found == ExactVerdict::Same; }
+    // How many pixels differ: 0 unless the verdict is `PixelsDiffer`.
+    public const fn isize differing() { return this.count; }
+    // The first pixel that differs, in row order from the top left, when the verdict is `PixelsDiffer`.
+    public const fn Optional<PixelAt> first() { return this.where; }
+    // How many samples a pixel holds, when the formats agree: 1, 2 or 4.
+    public const fn isize channels() { return this.refFormat.channels(); }
+    // Sample `channel` of the first pixel that differs, as a number: an unorm as its integer, a float as its value. 0
+    // when no pixel differs or the channel is not the format's.
+    public const fn float64 referenceSample(isize channel) {
+        if (channel < 0 || channel >= 4) { return 0.0; }
+        return this.refSamples[channel];
+    }
+    public const fn float64 testSample(isize channel) {
+        if (channel < 0 || channel >= 4) { return 0.0; }
+        return this.testSamples[channel];
+    }
+
+    // The answer in words.
+    public const fn string message() {
+        isize rw = this.refWidth;
+        isize rh = this.refHeight;
+        isize tw = this.testWidth;
+        isize th = this.testHeight;
+        return match (this.found) {
+            case Same: "the images are the same";
+            case SizeDiffers: "the reference is ${rw}x${rh}, the test ${tw}x${th}";
+            case FormatDiffers: {
+                string r = formatName(format: this.refFormat);
+                string t = formatName(format: this.testFormat);
+                := "the reference is " + r + ", the test " + t;
+            }
+            case ColorSpaceDiffers: {
+                string r = colorSpaceName(space: this.refSpace);
+                string t = colorSpaceName(space: this.testSpace);
+                := "the reference's colour space is " + r + ", the test's " + t;
+            }
+            case AlphaDiffers: {
+                string r = alphaName(mode: this.refAlpha);
+                string t = alphaName(mode: this.testAlpha);
+                := "the reference's alpha is " + r + ", the test's " + t + ", and an alpha below its maximum means another colour in each";
+            }
+            case PixelsDiffer: {
+                isize n = this.count;
+                isize all = rw * rh;
+                string place = "";
+                match (this.where) {
+                    case Some(value: p): { isize x = p.x; isize y = p.y; place = ", the first at (${x}, ${y})"; }
+                    case None: { }
+                };
+                string t = this.samplesText(of: this.testSamples);
+                string r = this.samplesText(of: this.refSamples);
+                := "${n} of its ${all} pixels differ" + place + ": the test's " + t + ", the reference's " + r;
+            }
+        };
+    }
+
+    const fn string samplesText(const ref InlineArray<float64>#(4) of) {
+        string text = "";
+        isize n = this.refFormat.channels();
+        bool whole = !isFloat(format: this.refFormat);
+        for (isize c = 0; c < n; c = c + 1) {
+            if (c > 0) { text = text + " "; }
+            if (whole) { int64 v = cast<int64>(of[c]); text = text + "${v}"; }
+            else { float64 v = of[c]; text = text + "${v}"; }
+        }
+        return text;
+    }
+
+    friend compareExact[make, found, count, where, refSamples, testSamples];
+}
+
+// Two images compared as each stores them (above). `reference` is the image held to be right, a golden; `test` is the
+// one held to it.
+fn ExactDiff compareExact(const ref Image reference, const ref Image test) {
+    ExactDiff d = ExactDiff.make(reference: reference, test: test);
+    if (reference.width() != test.width() || reference.height() != test.height()) {
+        d.found = ExactVerdict::SizeDiffers;
+        return give d;
+    }
+    PixelFormat f = reference.format();
+    if (f != test.format()) {
+        d.found = ExactVerdict::FormatDiffers;
+        return give d;
+    }
+    if (!sameSpace(a: reference, b: test)) {
+        d.found = ExactVerdict::ColorSpaceDiffers;
+        return give d;
+    }
+    if (reference.alpha() != test.alpha() && (holdsTransparency(img: reference) || holdsTransparency(img: test))) {
+        d.found = ExactVerdict::AlphaDiffers;
+        return give d;
+    }
+    isize n = f.channels();
+    isize sb = f.sampleBytes();
+    isize pixels = reference.width() * reference.height();
+    isize stride = n * sb;
+    isize firstIndex = -1;
+    isize differs = 0;
+    borrow reference.bytes() as rb {
+        borrow test.bytes() as tb {
+            for (isize p = 0; p < pixels; p = p + 1) {
+                isize at = p * stride;
+                bool alike = true;
+                for (isize i = 0; i < stride; i = i + 1) {
+                    if (rb[at + i] != tb[at + i]) { alike = false; }
+                }
+                if (!alike) {
+                    if (firstIndex < 0) { firstIndex = p; }
+                    differs = differs + 1;
+                }
+            }
+        }
+    }
+    if (differs == 0) { return give d; }
+    d.found = ExactVerdict::PixelsDiffer;
+    d.count = differs;
+    isize w = reference.width();
+    d.where = Optional::Some(value: PixelAt.of(x: firstIndex % w, y: firstIndex / w));
+    for (isize c = 0; c < n; c = c + 1) {
+        d.refSamples[c] = sampleValue(img: reference, i: firstIndex * n + c);
+        d.testSamples[c] = sampleValue(img: test, i: firstIndex * n + c);
+    }
+    return give d;
+}
+
+// Whether an image holds an alpha sample below its maximum. A format with no alpha channel holds none.
+fn bool holdsTransparency(const ref Image img) {
+    PixelFormat f = img.format();
+    isize n = f.channels();
+    if (n == 1 || n == 3) { return false; }
+    isize alphaAt = n - 1;
+    isize pixels = img.width() * img.height();
+    if (f.sampleBytes() == 1) {
+        borrow img.samples8() as s {
+            for (isize p = 0; p < pixels; p = p + 1) { if (s[p * n + alphaAt] != 255ui8) { return true; } }
+        }
+        return false;
+    }
+    if (f == PixelFormat::Rgba16Float) {
+        borrow img.samples16() as s {
+            for (isize p = 0; p < pixels; p = p + 1) { if (s[p * n + alphaAt] != 0x3C00ui16) { return true; } }
+        }
+        return false;
+    }
+    if (f.sampleBytes() == 2) {
+        borrow img.samples16() as s {
+            for (isize p = 0; p < pixels; p = p + 1) { if (s[p * n + alphaAt] != 65535ui16) { return true; } }
+        }
+        return false;
+    }
+    borrow img.samplesF32() as s {
+        for (isize p = 0; p < pixels; p = p + 1) { if (bitcast<uint32>(s[p * n + alphaAt]) != 0x3F800000ui32) { return true; } }
+    }
+    return false;
+}
+
+// Whether two images' colour spaces describe the same colours (above).
+fn bool sameSpace(const ref Image a, const ref Image b) {
+    ColorSpace x = a.colorSpace();
+    ColorSpace y = b.colorSpace();
+    if (x.primaries != y.primaries || x.transfer != y.transfer) { return false; }
+    if (x.transfer == Transfer::Gamma && x.gamma != y.gamma) { return false; }
+    if (x.primaries == Primaries::Custom) {
+        Chromaticities p = x.chromaticities;
+        Chromaticities q = y.chromaticities;
+        if (p.whiteX != q.whiteX || p.whiteY != q.whiteY || p.redX != q.redX || p.redY != q.redY
+            || p.greenX != q.greenX || p.greenY != q.greenY || p.blueX != q.blueX || p.blueY != q.blueY) {
+            return false;
+        }
+    }
+    if (x.primaries == Primaries::IccProfile || x.transfer == Transfer::IccProfile) {
+        bool alike = true;
+        borrow a.iccProfile() as pa {
+            borrow b.iccProfile() as pb {
+                if (pa.length() != pb.length()) { alike = false; }
+                else { for (isize i = 0; i < pa.length(); i = i + 1) { if (pa[i] != pb[i]) { alike = false; } } }
+            }
+        }
+        return alike;
+    }
+    return true;
+}
+
+// Sample `i` of an image as a number: an unorm as its integer, a half or a float as its value.
+fn float64 sampleValue(const ref Image img, isize i) {
+    PixelFormat f = img.format();
+    if (f.sampleBytes() == 1) { borrow img.samples8() as s { return cast<float64>(s[i]); } }
+    if (f == PixelFormat::Rgba16Float) { borrow img.samples16() as s { return halfValue(bits: s[i]); } }
+    if (f.sampleBytes() == 2) { borrow img.samples16() as s { return cast<float64>(s[i]); } }
+    borrow img.samplesF32() as s { return cast<float64>(s[i]); }
+}
+
+// An IEEE 754 half's value.
+fn float64 halfValue(uint16 bits) {
+    bool negative = (bits & 0x8000ui16) != 0ui16;
+    int32 e = cast<int32>((bits >> 10) & 0x1Fui16);
+    float64 m = cast<float64>(bits & 0x3FFui16);
+    float64 v = 0.0;
+    if (e == 0) { v = m / 16777216.0; }                       // subnormal: m × 2^-24
+    else if (e == 31) { v = m == 0.0 ? float64Infinity() : float64Nan(); }
+    else {
+        v = 1.0 + m / 1024.0;
+        int32 k = e - 15;
+        while (k > 0) { v = v * 2.0; k = k - 1; }
+        while (k < 0) { v = v / 2.0; k = k + 1; }
+    }
+    return negative ? -v : v;
+}
+
+fn float64 float64Infinity() { return bitcast<float64>(0x7FF0000000000000ui64); }
+fn float64 float64Nan() { return bitcast<float64>(0x7FF8000000000000ui64); }
+
+fn bool isFloat(PixelFormat format) {
+    return format == PixelFormat::Rgba16Float || format == PixelFormat::Rgba32Float;
+}
+
+// A pixel format's name, as `@kama/image` spells it.
+fn string formatName(PixelFormat format) {
+    return match (format) {
+        case R8Unorm: "R8Unorm";
+        case Rg8Unorm: "Rg8Unorm";
+        case Rgba8Unorm: "Rgba8Unorm";
+        case R16Unorm: "R16Unorm";
+        case Rg16Unorm: "Rg16Unorm";
+        case Rgba16Unorm: "Rgba16Unorm";
+        case Rgba16Float: "Rgba16Float";
+        case Rgba32Float: "Rgba32Float";
+        case _: "a format this version of @kama/imagediff does not name";
+    };
+}
+
+fn string alphaName(AlphaMode mode) {
+    return match (mode) {
+        case Opaque: "opaque";
+        case Straight: "straight";
+        case Premultiplied: "premultiplied";
+    };
+}
+
+// A colour space in words: its primaries and its transfer.
+fn string colorSpaceName(ColorSpace space) {
+    string p = match (space.primaries) {
+        case Unspecified: "unspecified primaries";
+        case Bt709: "BT.709 primaries";
+        case DisplayP3: "Display P3 primaries";
+        case Bt2020: "BT.2020 primaries";
+        case Custom: "custom primaries";
+        case IccProfile: "an ICC profile's primaries";
+        case _: "primaries this version of @kama/imagediff does not name";
+    };
+    uint32 g = space.gamma;
+    string t = match (space.transfer) {
+        case Unspecified: "an unspecified transfer";
+        case Srgb: "the sRGB transfer";
+        case Linear: "a linear transfer";
+        case Gamma: "a gamma of ${g}/100000";
+        case Pq: "the PQ transfer";
+        case Hlg: "the HLG transfer";
+        case IccProfile: "an ICC profile's transfer";
+        case _: "a transfer this version of @kama/imagediff does not name";
+    };
+    return p + " with " + t;
+}

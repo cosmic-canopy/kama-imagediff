@@ -1,7 +1,7 @@
 // @kama/imagediff's tests, one program: every case counted, every failure printed as one `FAIL <name>: <why>` line,
 // and the last line the count the gate reads, `imagediff tests: <n> cases, <f> failed`.
 
-import { core::println };
+import { core::println, exactCases };
 export { Run };
 
 type resource Run {
@@ -21,6 +21,7 @@ type resource Run {
 
 fn uint8 main() {
     Run run = Run.make();
+    exactCases(run: ref run);
     int32 n = run.count();
     int32 f = run.failures();
     println(s: "imagediff tests: ${n} cases, ${f} failed");

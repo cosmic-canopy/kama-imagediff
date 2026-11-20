@@ -6,6 +6,7 @@
   "description": "@kama/imagediff's tests: every comparison held to its answer, on every leg",
   "entry": "src/main.kama",
   "emSettings": { "ALLOW_MEMORY_GROWTH": 1 },
+  "debug": { "optimize": ["imagediff", "image", "std"] },
   "modules": {
     ".": { "visibility": "internal" }
   },

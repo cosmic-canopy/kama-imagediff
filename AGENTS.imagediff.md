@@ -22,9 +22,9 @@ on a player's GPU is held to the same golden by FLIP, because real GPUs cover an
 
 ## Where things stand
 
-**Seeded on 2026-11-20 with `kama seed` on kama 0.9.978+g5e542c55, kyoten's pin.** Nothing is built yet. DIFF-1, the
-exact comparison, and DIFF-2, FLIP on 8-bit sRGB images, are next ([ROADMAP.md](ROADMAP.md)), as kyoten's GFX-1 part 6,
-step 3. Whether it is a first-party package is kama's to rule; the owner relays the request kyoten drafted
+**Seeded on 2026-11-20 with `kama seed` on kama 0.9.978+g5e542c55, kyoten's pin.** DIFF-1, the exact comparison, is
+built ([SPEC.md](SPEC.md)). DIFF-2, FLIP on 8-bit sRGB images, is next ([ROADMAP.md](ROADMAP.md)), as kyoten's GFX-1
+part 6, step 3. Whether it is a first-party package is kama's to rule; the owner relays the request kyoten drafted
 (`../kyoten/.scratch/s41/imagediff-ruling-request.md`, machine-local).
 
 ## Decided
