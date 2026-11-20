@@ -24,7 +24,8 @@ on a player's GPU is held to the same golden by FLIP, because real GPUs cover an
 
 **Seeded on 2026-11-20 with `kama seed` on kama 0.9.978+g5e542c55, kyoten's pin.** DIFF-1, the exact comparison, and
 DIFF-2, FLIP, standard (LDR), on 8-bit sRGB images, are built ([SPEC.md](SPEC.md)), as kyoten's GFX-1 part 6, step 3.
-Its first users, `@kama/graphics`' tests and `examples/cube`, call it next. The other rows are built as programs need
+Its first users call it: `@kama/graphics`' tests and its `examples/cube` hold their goldens with `compareExact`, and
+the cube's frame on a player's GPU with `compareFlip` (kama-graphics `5aef69c`). The other rows are built as programs need
 them ([ROADMAP.md](ROADMAP.md)).
 
 **On a fresh machine, run `tools/fetch-flip.sh` once** before the gate: it fetches NVIDIA's own test pair, which the
