@@ -1,0 +1,626 @@
+// FLIP, standard (LDR): NVIDIA's perceptual error metric between a reference image and a test image, ported from
+// `src/cpp/FLIP.h` at NVlabs/flip `d3ab02a4` (v1.7's C++ with PR #45's mean summed in a double).
+//
+// Copyright (c) 2020-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: BSD-3-Clause
+//
+// Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
+// following conditions are met:
+// 1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following
+//    disclaimer.
+// 2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following
+//    disclaimer in the documentation and/or other materials provided with the distribution.
+// 3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote
+//    products derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+// INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+// WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// The arithmetic is FLIP.h's CPU path, in float32 and in the same order, so the map can be held to NVIDIA's own code:
+// each image taken from sRGB to linear as NVIDIA's tool takes a PNG (each sample / 255, then FLIP's sRGB decode,
+// `FLIPToolHelpers.h` L550-553); clamped to [0, 1]; to YCxCz; filtered by the contrast sensitivity functions, separably,
+// edges clamped; back to linear RGB, clamped, to CIELab with the Hunt adjustment; the HyAB distance to the power 0.7,
+// remapped to [0, 1]; then the edge and point features of the luminance, and the error the colour difference to the
+// power one minus the feature difference. Each constant FLIP.h folds in float32 (`10135552.0f / 24577794.0f`) is divided
+// here at run time from the same float32 operands, so no compile-time folding at another precision moves it.
+
+import { std::collections::FixedArray, std::collections::ConstView, std::math::pow, std::math::exp, std::math::sqrt, std::math::ceil,
+         std::math::abs, image::Image, image::PixelFormat, image::AlphaMode, image::ColorSpace, image::Primaries,
+         image::Transfer, formatName, colorSpaceName };
+export { compareFlip, FlipOptions, FlipMap, FlipErrors, DiffError, DiffErrorKind, viewingPixelsPerDegree };
+
+// What FLIP refuses, so far. Every kind but `Size` and `Options` names an input a row of the roadmap will build for, and
+// adding it removes the refusal and changes no program.
+@nonExhaustive
+type enum DiffErrorKind {
+    Size,           // the images' sizes differ, or hold no pixel
+    Format,         // a pixel format FLIP is not built for yet: it takes 8-bit images
+    ColorSpace,     // a colour space FLIP is not built for yet: it takes sRGB
+    Alpha,          // an alpha below its maximum, which FLIP does not compare yet
+    Options;        // options out of their range
+}
+
+// Which image a refusal is about.
+type enum Which { Reference, Test, Both }
+
+// Why FLIP refused, naming what it lacks.
+type value DiffError implements Error {
+    DiffErrorKind errorKind;
+    Which about;
+    PixelFormat format;
+    ColorSpace space;
+    isize refWidth = 0;
+    isize refHeight = 0;
+    isize testWidth = 0;
+    isize testHeight = 0;
+    float32 ppd = 0.0f32;
+
+    ctor make(DiffErrorKind kind, Which about, PixelFormat format, ColorSpace space) {
+        this.errorKind = kind;
+        this.about = about;
+        this.format = format;
+        this.space = space;
+    }
+
+    public const fn DiffErrorKind kind() { return this.errorKind; }
+
+    public const fn string message() {
+        string who = match (this.about) { case Reference: "the reference"; case Test: "the test"; case Both: "both images"; };
+        string whose = match (this.about) { case Reference: "the reference's"; case Test: "the test's"; case Both: "both images'"; };
+        isize rw = this.refWidth;
+        isize rh = this.refHeight;
+        isize tw = this.testWidth;
+        isize th = this.testHeight;
+        return match (this.errorKind) {
+            case Size: "FLIP compares two images of one size, of at least one pixel: the reference is ${rw}x${rh}, the test ${tw}x${th}";
+            case Format: {
+                string f = formatName(format: this.format);
+                := "FLIP is built for 8-bit images so far (R8Unorm, Rg8Unorm, Rgba8Unorm): " + who + " is " + f;
+            }
+            case ColorSpace: {
+                string s = colorSpaceName(space: this.space);
+                := "FLIP is built for sRGB images so far (BT.709 primaries with the sRGB transfer): " + whose
+                   + " colour space is " + s;
+            }
+            case Alpha: "FLIP compares opaque pixels so far: " + who + " holds an alpha below 255";
+            case Options: {
+                float32 p = this.ppd;
+                := "FLIP's pixels per degree are above 0 and at most 10000: they are ${p}";
+            }
+        };
+    }
+
+    friend compareFlip[make, refWidth, refHeight, testWidth, testHeight, ppd];
+    friend refusal[make];
+}
+
+// The pixels of a screen that one degree of the viewer's sight covers, from how far away the viewer sits, how wide the
+// screen is, in the same unit, and how many pixels it shows across: FLIP.h's `calculatePPD`.
+fn float32 viewingPixelsPerDegree(float32 distance, float32 screenWidth, float32 screenPixels) {
+    float32 pi = 3.14159265358979f32;
+    return distance * (screenPixels / screenWidth) * (pi / 180.0f32);
+}
+
+// FLIP's options: the viewing conditions, as pixels per degree.
+type value FlipOptions {
+    public float32 pixelsPerDegree = 0.0f32;
+
+    // NVIDIA's default: 0.7 m from a screen 0.7 m wide showing 3,840 pixels across, about 67 pixels per degree.
+    public ctor defaults() {
+        this.pixelsPerDegree = viewingPixelsPerDegree(distance: 0.7f32, screenWidth: 0.7f32, screenPixels: 3840.0f32);
+    }
+}
+
+// The window on a FLIP map's errors, row by row from the top left.
+@viewable type contract FlipErrors for resource { const fn ConstView<float32> errors(); }
+
+// FLIP's answer: the error of every pixel, in [0, 1], row by row from the top left, and what is pooled from it.
+type resource FlipMap implements FlipErrors {
+    isize w;
+    isize h;
+    FixedArray<float32> map;
+    float64 meanError;
+
+    ctor make(isize cols, isize rows, FixedArray<float32> values, float64 average) {
+        this.w = cols;
+        this.h = rows;
+        this.map = give values;
+        this.meanError = average;
+    }
+
+    public const fn isize width() { return this.w; }
+    public const fn isize height() { return this.h; }
+    // Every pixel's error, row by row from the top left.
+    public const fn ConstView<float32> errors() { return this.map.view(); }
+    // The error at (x, y); 0 outside the image.
+    public const fn float32 errorAt(isize x, isize y) {
+        if (x < 0 || y < 0 || x >= this.w || y >= this.h) { return 0.0f32; }
+        return this.map[y * this.w + x];
+    }
+    // The mean error, summed in a double row by row, as FLIP.h at d3ab02a4 sums it.
+    public const fn float64 mean() { return this.meanError; }
+    // How many pixels' error is above `error`.
+    public const fn isize countAbove(float32 error) {
+        isize n = 0;
+        for (isize i = 0; i < this.map.length(); i = i + 1) { if (this.map[i] > error) { n = n + 1; } }
+        return n;
+    }
+    // The share of pixels whose error is above `error`, from 0 to 1: what a mean averages away, such as one missing
+    // highlight. FLIP itself reports no such number.
+    public const fn float64 shareAbove(float32 error) {
+        isize n = this.countAbove(error: error);
+        return cast<float64>(n) / cast<float64>(this.w * this.h);
+    }
+
+    friend compareFlip[make];
+}
+
+// A colour of three float32s, as FLIP.h's color3.
+type value C3 {
+    public float32 x = 0.0f32;
+    public float32 y = 0.0f32;
+    public float32 z = 0.0f32;
+
+    public ctor of(float32 x, float32 y, float32 z) { this.x = x; this.y = y; this.z = z; }
+}
+
+// FLIP.h's constants, each folded as FLIP.h folds it, in float32.
+type value Constants {
+    public float32 a11 = 0.0f32;
+    public float32 a12 = 0.0f32;
+    public float32 a13 = 0.0f32;
+    public float32 a21 = 0.0f32;
+    public float32 a22 = 0.0f32;
+    public float32 a23 = 0.0f32;
+    public float32 a31 = 0.0f32;
+    public float32 a32 = 0.0f32;
+    public float32 a33 = 0.0f32;
+    public float32 deltaCube = 0.0f32;
+    public float32 factor = 0.0f32;
+    public float32 term = 0.0f32;
+    public float32 third = 0.0f32;
+    public float32 pi = 0.0f32;
+    public float32 piSq = 0.0f32;
+    public float32 oneOver116 = 0.0f32;
+    public float32 sixteenOver116 = 0.0f32;
+    public float32 normalization = 0.0f32;
+    public float32 gpt = 0.0f32;
+    public float32 oneMinusGpt = 0.0f32;
+    public float32 gpc = 0.0f32;
+    public float32 gw = 0.0f32;
+
+    public ctor make() {
+        this.a11 = ratio(n: 10135552.0f32, d: 24577794.0f32);
+        this.a12 = ratio(n: 8788810.0f32, d: 24577794.0f32);
+        this.a13 = ratio(n: 4435075.0f32, d: 24577794.0f32);
+        this.a21 = ratio(n: 2613072.0f32, d: 12288897.0f32);
+        this.a22 = ratio(n: 8788810.0f32, d: 12288897.0f32);
+        this.a23 = ratio(n: 887015.0f32, d: 12288897.0f32);
+        this.a31 = ratio(n: 1425312.0f32, d: 73733382.0f32);
+        this.a32 = ratio(n: 8788810.0f32, d: 73733382.0f32);
+        this.a33 = ratio(n: 70074185.0f32, d: 73733382.0f32);
+        float32 delta = ratio(n: 6.0f32, d: 29.0f32);
+        float32 deltaSquare = delta * delta;
+        this.deltaCube = delta * deltaSquare;
+        this.factor = ratio(n: 1.0f32, d: 3.0f32 * deltaSquare);
+        this.term = ratio(n: 4.0f32, d: 29.0f32);
+        this.third = ratio(n: 1.0f32, d: 3.0f32);
+        this.pi = 3.14159265358979f32;
+        this.piSq = this.pi * this.pi;
+        this.oneOver116 = ratio(n: 1.0f32, d: 116.0f32);
+        this.sixteenOver116 = ratio(n: 16.0f32, d: 116.0f32);
+        float32 two = 2.0f32;
+        this.normalization = ratio(n: 1.0f32, d: sqrt(x: two));
+        this.gpt = 0.95f32;
+        this.oneMinusGpt = 1.0f32 - this.gpt;
+        this.gpc = 0.4f32;
+        this.gw = 0.082f32;
+    }
+}
+
+fn float32 ratio(float32 n, float32 d) { return n / d; }
+
+// FLIP.h's Min and Max macros, as written: `Max(x, y)` is `x > y ? x : y`.
+fn float32 maxOf(float32 a, float32 b) { return a > b ? a : b; }
+fn float32 minOf(float32 a, float32 b) { return a > b ? b : a; }
+fn isize clampIndex(isize i, isize last) { isize low = 0 > i ? 0 : i; return low > last ? last : low; }
+
+fn C3 linearRgbToXyz(const ref Constants k, C3 c) {
+    return C3.of(x: k.a11 * c.x + k.a12 * c.y + k.a13 * c.z,
+                 y: k.a21 * c.x + k.a22 * c.y + k.a23 * c.z,
+                 z: k.a31 * c.x + k.a32 * c.y + k.a33 * c.z);
+}
+
+fn C3 xyzToLinearRgb(C3 c) {
+    return C3.of(x: 3.241003275f32 * c.x + -1.537398934f32 * c.y + -0.498615861f32 * c.z,
+                 y: -0.969224334f32 * c.x + 1.875930071f32 * c.y + 0.041554224f32 * c.z,
+                 z: 0.055639423f32 * c.x + -0.204011202f32 * c.y + 1.057148933f32 * c.z);
+}
+
+fn float32 labPart(const ref Constants k, float32 t) {
+    return t > k.deltaCube ? pow(x: t, y: k.third) : k.factor * t + k.term;
+}
+
+fn C3 xyzToCieLab(const ref Constants k, C3 c) {
+    float32 x = labPart(k: k, t: c.x * 1.052156925f32);
+    float32 y = labPart(k: k, t: c.y * 1.000000000f32);
+    float32 z = labPart(k: k, t: c.z * 0.918357670f32);
+    return C3.of(x: 116.0f32 * y - 16.0f32, y: 500.0f32 * (x - y), z: 200.0f32 * (y - z));
+}
+
+fn C3 xyzToYCxCz(C3 c) {
+    float32 x = c.x * 1.052156925f32;
+    float32 y = c.y * 1.000000000f32;
+    float32 z = c.z * 0.918357670f32;
+    return C3.of(x: 116.0f32 * y - 16.0f32, y: 500.0f32 * (x - y), z: 200.0f32 * (y - z));
+}
+
+fn C3 yCxCzToXyz(C3 c) {
+    float32 y = (c.x + 16.0f32) / 116.0f32;
+    float32 cx = c.y / 500.0f32;
+    float32 cz = c.z / 200.0f32;
+    float32 x = y + cx;
+    float32 z = y - cz;
+    return C3.of(x: x * 0.950428545f32, y: y * 1.000000000f32, z: z * 1.088900371f32);
+}
+
+fn C3 clamp01(C3 c) {
+    return C3.of(x: minOf(a: maxOf(a: c.x, b: 0.0f32), b: 1.0f32),
+                 y: minOf(a: maxOf(a: c.y, b: 0.0f32), b: 1.0f32),
+                 z: minOf(a: maxOf(a: c.z, b: 0.0f32), b: 1.0f32));
+}
+
+fn float32 hunt(float32 luminance, float32 chrominance) { return 0.01f32 * luminance * chrominance; }
+
+fn float32 hyab(C3 a, C3 b) {
+    float32 dlSigned = a.x - b.x;
+    float32 dl = abs(x: dlSigned);
+    float32 da = a.y - b.y;
+    float32 db = a.z - b.z;
+    float32 sum = da * da + db * db;
+    return dl + sqrt(x: sum);
+}
+
+// FLIP.h's computeMaxDistance: the HyAB distance between green and blue, to the power `gqc`.
+fn float32 maxDistance(const ref Constants k, float32 gqc) {
+    C3 green = xyzToCieLab(k: k, c: linearRgbToXyz(k: k, c: C3.of(x: 0.0f32, y: 1.0f32, z: 0.0f32)));
+    C3 blue = xyzToCieLab(k: k, c: linearRgbToXyz(k: k, c: C3.of(x: 0.0f32, y: 0.0f32, z: 1.0f32)));
+    C3 greenHunt = C3.of(x: green.x, y: hunt(luminance: green.x, chrominance: green.y),
+                         z: hunt(luminance: green.x, chrominance: green.z));
+    C3 blueHunt = C3.of(x: blue.x, y: hunt(luminance: blue.x, chrominance: blue.y),
+                        z: hunt(luminance: blue.x, chrominance: blue.z));
+    float32 d = hyab(a: greenHunt, b: blueHunt);
+    return pow(x: d, y: gqc);
+}
+
+fn float32 gaussianAlt(const ref Constants k, float32 x2, float32 a, float32 b) {
+    float32 q = k.pi / b;
+    float32 e = -k.piSq * x2 / b;
+    return a * sqrt(x: q) * exp(x: e);
+}
+
+fn float32 gaussianSqrt(const ref Constants k, float32 x2, float32 a, float32 b) {
+    float32 q = k.pi / b;
+    float32 inner = a * sqrt(x: q);
+    float32 e = -k.piSq * x2 / b;
+    return sqrt(x: inner) * exp(x: e);
+}
+
+fn float32 gaussian(float32 x, float32 sigma) {
+    float32 e = -(x * x) / (2.0f32 * sigma * sigma);
+    return exp(x: e);
+}
+
+// Why `img` cannot be compared yet, or `None`.
+fn Optional<DiffError> refusal(const ref Image img, Which about) {
+    PixelFormat f = img.format();
+    ColorSpace s = img.colorSpace();
+    bool eightBit = f == PixelFormat::R8Unorm || f == PixelFormat::Rg8Unorm || f == PixelFormat::Rgba8Unorm;
+    if (!eightBit) { return Optional::Some(value: DiffError.make(kind: DiffErrorKind::Format, about: about, format: f, space: s)); }
+    if (s.primaries != Primaries::Bt709 || s.transfer != Transfer::Srgb) {
+        return Optional::Some(value: DiffError.make(kind: DiffErrorKind::ColorSpace, about: about, format: f, space: s));
+    }
+    isize n = f.channels();
+    if (img.alpha() != AlphaMode::Opaque && n != 1) {
+        isize pixels = img.width() * img.height();
+        bool clear = false;
+        borrow img.samples8() as px {
+            for (isize p = 0; p < pixels; p = p + 1) { if (px[p * n + n - 1] != 255ui8) { clear = true; } }
+        }
+        if (clear) { return Optional::Some(value: DiffError.make(kind: DiffErrorKind::Alpha, about: about, format: f, space: s)); }
+    }
+    return Optional::None;
+}
+
+// An 8-bit sRGB image as linear RGB, three float32s a pixel: each sample / 255, then FLIP's sRGB decode, grey on all
+// three channels, an alpha dropped (every one is 255, or the image is opaque); then clamped to [0, 1], as FLIP.h's
+// evaluate clamps its LDR input.
+fn FixedArray<float32> linearOf(const ref Image img, const ref FixedArray<float32> decode) {
+    isize pixels = img.width() * img.height();
+    isize n = img.format().channels();
+    FixedArray<float32> lin = FixedArray.make(size: pixels * 3);
+    borrow img.samples8() as px {
+        for (isize p = 0; p < pixels; p = p + 1) {
+            for (isize c = 0; c < 3; c = c + 1) {
+                isize from = n >= 3 ? p * n + c : p * n;
+                float32 v = decode[cast<isize>(px[from])];
+                lin[p * 3 + c] = minOf(a: maxOf(a: v, b: 0.0f32), b: 1.0f32);
+            }
+        }
+    }
+    return lin;
+}
+
+// FLIP.h's sRGBToLinearRGB, for each of the 256 8-bit values, each first / 255.
+fn FixedArray<float32> srgbDecodeTable() {
+    FixedArray<float32> t = FixedArray.make(size: 256);
+    for (isize i = 0; i < 256; i = i + 1) {
+        float32 sc = cast<float32>(i) / 255.0f32;
+        if (sc <= 0.04045f32) { t[i] = sc / 12.92f32; }
+        else {
+            float32 inner = (sc + 0.055f32) / 1.055f32;
+            t[i] = pow(x: inner, y: 2.4f32);
+        }
+    }
+    return t;
+}
+
+// FLIP, standard (LDR), of `test` against `reference` (above). Both must be 8-bit sRGB images of one size whose alpha,
+// if any, is 255 everywhere; anything else is refused with what it lacks.
+fn Result<FlipMap, DiffError> compareFlip(const ref Image reference, const ref Image test, const ref FlipOptions options) {
+    isize w = reference.width();
+    isize h = reference.height();
+    if (w != test.width() || h != test.height() || w <= 0 || h <= 0) {
+        DiffError e = DiffError.make(kind: DiffErrorKind::Size, about: Which::Both, format: reference.format(),
+                                     space: reference.colorSpace());
+        e.refWidth = w;
+        e.refHeight = h;
+        e.testWidth = test.width();
+        e.testHeight = test.height();
+        return Result::Err(error: e);
+    }
+    float32 ppd = options.pixelsPerDegree;
+    if (!(ppd > 0.0f32 && ppd <= 10000.0f32)) {
+        DiffError e = DiffError.make(kind: DiffErrorKind::Options, about: Which::Both, format: reference.format(),
+                                     space: reference.colorSpace());
+        e.ppd = ppd;
+        return Result::Err(error: e);
+    }
+    Optional<DiffError> r = refusal(img: reference, about: Which::Reference);
+    match (r) { case Some(value: e): { return Result::Err(error: e); } case None: { } };
+    Optional<DiffError> t = refusal(img: test, about: Which::Test);
+    match (t) { case Some(value: e): { return Result::Err(error: e); } case None: { } };
+
+    Constants k = Constants.make();
+    FixedArray<float32> decode = srgbDecodeTable();
+    FixedArray<float32> rv = linearOf(img: reference, decode: decode);
+    FixedArray<float32> tv = linearOf(img: test, decode: decode);
+    isize pixels = w * h;
+    // to YCxCz, in place
+    for (isize p = 0; p < pixels; p = p + 1) {
+        C3 a = xyzToYCxCz(c: linearRgbToXyz(k: k, c: C3.of(x: rv[p * 3], y: rv[p * 3 + 1], z: rv[p * 3 + 2])));
+        rv[p * 3] = a.x; rv[p * 3 + 1] = a.y; rv[p * 3 + 2] = a.z;
+        C3 b = xyzToYCxCz(c: linearRgbToXyz(k: k, c: C3.of(x: tv[p * 3], y: tv[p * 3 + 1], z: tv[p * 3 + 2])));
+        tv[p * 3] = b.x; tv[p * 3 + 1] = b.y; tv[p * 3 + 2] = b.z;
+    }
+    FixedArray<float32> map = colorDifference(k: k, rv: rv, tv: tv, w: w, h: h, ppd: ppd);
+    featureDifference(k: k, rv: rv, tv: tv, w: w, h: h, ppd: ppd, map: ref map);
+    float64 sum = 0.0;
+    for (isize y = 0; y < h; y = y + 1) {
+        for (isize x = 0; x < w; x = x + 1) { sum = sum + cast<float64>(map[y * w + x]); }
+    }
+    float64 mean = sum / cast<float64>(w * h);
+    return Result::Ok(value: FlipMap.make(cols: w, rows: h, values: give map, average: mean));
+}
+
+// FLIP.h's setSpatialFilters and computeColorDifference: the spatial filters, then the colour difference of every pixel.
+fn FixedArray<float32> colorDifference(const ref Constants k, const ref FixedArray<float32> rv, const ref FixedArray<float32> tv,
+                                       isize w, isize h, float32 ppd) {
+    // calculateSpatialFilterRadius: the largest scale parameter is b1.z's 0.04
+    float32 scaleOverTwoPiSq = 0.04f32 / (2.0f32 * k.piSq);
+    float32 spread = sqrt(x: scaleOverTwoPiSq);
+    float32 unrounded = 3.0f32 * spread * ppd;
+    float32 reach = ceil(x: unrounded);
+    isize radius = cast<isize>(reach);
+    isize width = 2 * radius + 1;
+    FixedArray<float32> fy = FixedArray.make(size: width);
+    FixedArray<float32> fcx = FixedArray.make(size: width);
+    FixedArray<float32> fcz1 = FixedArray.make(size: width);
+    FixedArray<float32> fcz2 = FixedArray.make(size: width);
+    float32 deltaX = 1.0f32 / ppd;
+    float32 sumY = 0.0f32;
+    float32 sumCx = 0.0f32;
+    float32 sumCz1 = 0.0f32;
+    float32 sumCz2 = 0.0f32;
+    for (isize x = 0; x < width; x = x + 1) {
+        float32 ix = cast<float32>(cast<int32>(x - radius)) * deltaX;
+        float32 ix2 = ix * ix;
+        fy[x] = gaussianAlt(k: k, x2: ix2, a: 1.0f32, b: 0.0047f32);
+        fcx[x] = gaussianAlt(k: k, x2: ix2, a: 1.0f32, b: 0.0053f32);
+        fcz1[x] = gaussianSqrt(k: k, x2: ix2, a: 34.1f32, b: 0.04f32);
+        fcz2[x] = gaussianSqrt(k: k, x2: ix2, a: 13.5f32, b: 0.025f32);
+        sumY = sumY + fy[x];
+        sumCx = sumCx + fcx[x];
+        sumCz1 = sumCz1 + fcz1[x];
+        sumCz2 = sumCz2 + fcz2[x];
+    }
+    float32 normY = 1.0f32 / sumY;
+    float32 normCx = 1.0f32 / sumCx;
+    float32 czSquares = sumCz1 * sumCz1 + sumCz2 * sumCz2;
+    float32 normCz = 1.0f32 / sqrt(x: czSquares);
+    for (isize x = 0; x < width; x = x + 1) {
+        fy[x] = fy[x] * normY;
+        fcx[x] = fcx[x] * normCx;
+        fcz1[x] = fcz1[x] * normCz;
+        fcz2[x] = fcz2[x] * normCz;
+    }
+
+    float32 cmax = maxDistance(k: k, gqc: 0.7f32);
+    float32 pccmax = k.gpc * cmax;
+    isize pixels = w * h;
+    // the x pass: per pixel, Y, Cx, and Cz by each of its two filters, of the reference and of the test
+    FixedArray<float32> ir = FixedArray.make(size: pixels * 4);
+    FixedArray<float32> it = FixedArray.make(size: pixels * 4);
+    for (isize y = 0; y < h; y = y + 1) {
+        for (isize x = 0; x < w; x = x + 1) {
+            float32 ry = 0.0f32; float32 rcx = 0.0f32; float32 rz1 = 0.0f32; float32 rz2 = 0.0f32;
+            float32 ty = 0.0f32; float32 tcx = 0.0f32; float32 tz1 = 0.0f32; float32 tz2 = 0.0f32;
+            for (isize i = -radius; i <= radius; i = i + 1) {
+                isize xx = clampIndex(i: x + i, last: w - 1);
+                isize f = i + radius;
+                isize at = (y * w + xx) * 3;
+                ry = ry + fy[f] * rv[at];
+                rcx = rcx + fcx[f] * rv[at + 1];
+                ty = ty + fy[f] * tv[at];
+                tcx = tcx + fcx[f] * tv[at + 1];
+                rz1 = rz1 + fcz1[f] * rv[at + 2];
+                rz2 = rz2 + fcz2[f] * rv[at + 2];
+                tz1 = tz1 + fcz1[f] * tv[at + 2];
+                tz2 = tz2 + fcz2[f] * tv[at + 2];
+            }
+            isize o = (y * w + x) * 4;
+            ir[o] = ry; ir[o + 1] = rcx; ir[o + 2] = rz1; ir[o + 3] = rz2;
+            it[o] = ty; it[o + 1] = tcx; it[o + 2] = tz1; it[o + 3] = tz2;
+        }
+    }
+    // the y pass, then the colour difference
+    FixedArray<float32> map = FixedArray.make(size: pixels);
+    for (isize y = 0; y < h; y = y + 1) {
+        for (isize x = 0; x < w; x = x + 1) {
+            float32 ry = 0.0f32; float32 rcx = 0.0f32; float32 rz1 = 0.0f32; float32 rz2 = 0.0f32;
+            float32 ty = 0.0f32; float32 tcx = 0.0f32; float32 tz1 = 0.0f32; float32 tz2 = 0.0f32;
+            for (isize i = -radius; i <= radius; i = i + 1) {
+                isize yy = clampIndex(i: y + i, last: h - 1);
+                isize f = i + radius;
+                isize at = (yy * w + x) * 4;
+                ry = ry + fy[f] * ir[at];
+                rcx = rcx + fcx[f] * ir[at + 1];
+                ty = ty + fy[f] * it[at];
+                tcx = tcx + fcx[f] * it[at + 1];
+                rz1 = rz1 + fcz1[f] * ir[at + 2];
+                rz2 = rz2 + fcz2[f] * ir[at + 3];
+                tz1 = tz1 + fcz1[f] * it[at + 2];
+                tz2 = tz2 + fcz2[f] * it[at + 3];
+            }
+            C3 r = clamp01(c: xyzToLinearRgb(c: yCxCzToXyz(c: C3.of(x: ry, y: rcx, z: rz1 + rz2))));
+            C3 t = clamp01(c: xyzToLinearRgb(c: yCxCzToXyz(c: C3.of(x: ty, y: tcx, z: tz1 + tz2))));
+            C3 rl = xyzToCieLab(k: k, c: linearRgbToXyz(k: k, c: r));
+            C3 tl = xyzToCieLab(k: k, c: linearRgbToXyz(k: k, c: t));
+            C3 rh = C3.of(x: rl.x, y: hunt(luminance: rl.x, chrominance: rl.y), z: hunt(luminance: rl.x, chrominance: rl.z));
+            C3 th = C3.of(x: tl.x, y: hunt(luminance: tl.x, chrominance: tl.y), z: hunt(luminance: tl.x, chrominance: tl.z));
+            float32 d = hyab(a: rh, b: th);
+            float32 gqc = 0.7f32;
+            float32 cd = pow(x: d, y: gqc);
+            if (cd < pccmax) {
+                float32 scale = k.gpt / pccmax;
+                cd = cd * scale;
+            } else {
+                cd = k.gpt + ((cd - pccmax) / (cmax - pccmax)) * k.oneMinusGpt;
+            }
+            map[y * w + x] = cd;
+        }
+    }
+    return map;
+}
+
+// FLIP.h's setFeatureFilter and computeFeatureDifferenceAndFinalError: the edge and point features of the luminance,
+// and the final error, written over the colour difference in `map`.
+fn void featureDifference(const ref Constants k, const ref FixedArray<float32> rv, const ref FixedArray<float32> tv,
+                          isize w, isize h, float32 ppd, ref FixedArray<float32> map) {
+    float32 half = 0.5f32;
+    float32 stdDev = half * k.gw * ppd;
+    float32 unrounded = 3.0f32 * stdDev;
+    float32 reach = ceil(x: unrounded);
+    isize radius = cast<isize>(reach);
+    isize width = 2 * radius + 1;
+    FixedArray<float32> fg = FixedArray.make(size: width);
+    FixedArray<float32> fd = FixedArray.make(size: width);
+    FixedArray<float32> fdd = FixedArray.make(size: width);
+    float32 gSum = 0.0f32;
+    float32 dgNegative = 0.0f32;
+    float32 dgPositive = 0.0f32;
+    float32 ddgNegative = 0.0f32;
+    float32 ddgPositive = 0.0f32;
+    for (isize x = 0; x < width; x = x + 1) {
+        float32 xx = cast<float32>(cast<int32>(x - radius));
+        float32 g = gaussian(x: xx, sigma: stdDev);
+        gSum = gSum + g;
+        float32 dg = -xx * g;
+        if (dg > 0.0f32) { dgPositive = dgPositive + dg; } else { dgNegative = dgNegative - dg; }
+        float32 ddg = (xx * xx / (stdDev * stdDev) - 1.0f32) * g;
+        if (ddg > 0.0f32) { ddgPositive = ddgPositive + ddg; } else { ddgNegative = ddgNegative - ddg; }
+        fg[x] = g;
+        fd[x] = dg;
+        fdd[x] = ddg;
+    }
+    for (isize x = 0; x < width; x = x + 1) {
+        fg[x] = fg[x] / gSum;
+        fd[x] = fd[x] / (fd[x] > 0.0f32 ? dgPositive : dgNegative);
+        fdd[x] = fdd[x] / (fdd[x] > 0.0f32 ? ddgPositive : ddgNegative);
+    }
+
+    isize pixels = w * h;
+    // the x pass: the first and second x-derivatives of each luminance, and its Gaussian, of the reference and the test
+    FixedArray<float32> ir = FixedArray.make(size: pixels * 3);
+    FixedArray<float32> it = FixedArray.make(size: pixels * 3);
+    for (isize y = 0; y < h; y = y + 1) {
+        for (isize x = 0; x < w; x = x + 1) {
+            float32 dxr = 0.0f32; float32 dxt = 0.0f32; float32 ddxr = 0.0f32; float32 ddxt = 0.0f32;
+            float32 gr = 0.0f32; float32 gt = 0.0f32;
+            for (isize i = -radius; i <= radius; i = i + 1) {
+                isize xx = clampIndex(i: x + i, last: w - 1);
+                isize f = i + radius;
+                float32 yr = rv[(y * w + xx) * 3] * k.oneOver116 + k.sixteenOver116;
+                float32 yt = tv[(y * w + xx) * 3] * k.oneOver116 + k.sixteenOver116;
+                dxr = dxr + fd[f] * yr;
+                dxt = dxt + fd[f] * yt;
+                ddxr = ddxr + fdd[f] * yr;
+                ddxt = ddxt + fdd[f] * yt;
+                gr = gr + fg[f] * yr;
+                gt = gt + fg[f] * yt;
+            }
+            isize o = (y * w + x) * 3;
+            ir[o] = dxr; ir[o + 1] = ddxr; ir[o + 2] = gr;
+            it[o] = dxt; it[o + 1] = ddxt; it[o + 2] = gt;
+        }
+    }
+    // the y pass, the features' difference, and the final error
+    for (isize y = 0; y < h; y = y + 1) {
+        for (isize x = 0; x < w; x = x + 1) {
+            float32 dxr = 0.0f32; float32 dxt = 0.0f32; float32 ddxr = 0.0f32; float32 ddxt = 0.0f32;
+            float32 dyr = 0.0f32; float32 dyt = 0.0f32; float32 ddyr = 0.0f32; float32 ddyt = 0.0f32;
+            for (isize i = -radius; i <= radius; i = i + 1) {
+                isize yy = clampIndex(i: y + i, last: h - 1);
+                isize f = i + radius;
+                isize at = (yy * w + x) * 3;
+                dxr = dxr + fg[f] * ir[at];
+                dxt = dxt + fg[f] * it[at];
+                ddxr = ddxr + fg[f] * ir[at + 1];
+                ddxt = ddxt + fg[f] * it[at + 1];
+                dyr = dyr + fd[f] * ir[at + 2];
+                dyt = dyt + fd[f] * it[at + 2];
+                ddyr = ddyr + fdd[f] * ir[at + 2];
+                ddyt = ddyt + fdd[f] * it[at + 2];
+            }
+            float32 er = dxr * dxr + dyr * dyr;
+            float32 et = dxt * dxt + dyt * dyt;
+            float32 pr = ddxr * ddxr + ddyr * ddyr;
+            float32 pt = ddxt * ddxt + ddyt * ddyt;
+            float32 edgeSigned = sqrt(x: er) - sqrt(x: et);
+            float32 pointSigned = sqrt(x: pr) - sqrt(x: pt);
+            float32 edgeDifference = abs(x: edgeSigned);
+            float32 pointDifference = abs(x: pointSigned);
+            float32 featureBase = k.normalization * maxOf(a: edgeDifference, b: pointDifference);
+            float32 gqf = 0.5f32;
+            float32 feature = pow(x: featureBase, y: gqf);
+            float32 colour = map[y * w + x];
+            float32 exponent = 1.0f32 - feature;
+            map[y * w + x] = pow(x: colour, y: exponent);
+        }
+    }
+}

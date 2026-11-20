@@ -17,11 +17,8 @@ commit, and each row is built when a program needs it.
 
 ## NOW: what golden-image tests need
 
-The exact comparison is built: [SPEC.md](SPEC.md) § The exact comparison.
-
-| id | item | why |
-|---|---|---|
-| DIFF-2 | **FLIP, standard (LDR), on 8-bit sRGB images**: its error map, its mean and the share of pixels above a threshold | [detail](ROADMAP_DETAIL.md#flip) |
+Built: the exact comparison, and FLIP, standard (LDR), on 8-bit sRGB images ([SPEC.md](SPEC.md)). What golden-image
+tests need next is built as a program needs it, from the rows below.
 
 ## LATER: as programs need them
 

@@ -5,6 +5,7 @@
   "kama": ">=0.9.978",
   "description": "@kama/imagediff's tests: every comparison held to its answer, on every leg",
   "entry": "src/main.kama",
+  "embedFiles": ["fixtures@/fixtures"],
   "emSettings": { "ALLOW_MEMORY_GROWTH": 1 },
   "debug": { "optimize": ["imagediff", "image", "std"] },
   "modules": {

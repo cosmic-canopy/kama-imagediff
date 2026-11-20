@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # tools/test.sh — @kama/imagediff's gate: the roadmap's shape, `kama check` on the package and on its tests, then the
-# tests program built debug and release and run natively, and built for the web, debug and release, and run under node.
+# tests program built debug and release and run natively, and built for the web, debug and release, and run under node,
+# where its fixtures are embedded. Every leg holds the FLIP port to NVIDIA's own FLIP.h on the package's test pairs
+# (tests/fixtures/flip/, from tools/reference/run.sh) and to NVIDIA's published mean on NVIDIA's own pair, which
+# tools/fetch-flip.sh fetches once per machine into tests/fixtures/nvidia/.
 #
 #   tools/test.sh
 #
@@ -34,6 +37,16 @@ counted() {
 
 step "the roadmap"
 sh tools/check-roadmap.sh || failed=1
+
+# NVIDIA's own pair, which the tests hold the FLIP port to NVIDIA's published mean on, is fetched, never committed
+# (AGENTS.imagediff.md § Decided, 3). Without it the tests fail that case; this says why first.
+step "NVIDIA's FLIP pair"
+if [ -f tests/fixtures/nvidia/reference.png ] && [ -f tests/fixtures/nvidia/test.png ]; then
+    echo "have tests/fixtures/nvidia/"
+else
+    echo "FAIL NVIDIA's FLIP pair is not fetched: run tools/fetch-flip.sh once on this machine"
+    failed=1
+fi
 
 step "kama check"
 "$KAMA" pkg install kama.json >/dev/null

@@ -1,0 +1,486 @@
+// FLIP's cases: the port held to NVIDIA's own FLIP.h, value by value, on this package's test pairs
+// (tests/fixtures/flip/, from tools/reference/run.sh), and to NVIDIA's published mean on NVIDIA's own pair
+// (tests/fixtures/nvidia/, fetched by tools/fetch-flip.sh); then what it refuses, and the share above a threshold.
+
+import { core::println, std::collections::DynamicArray, std::collections::FixedArray, std::fs::readFile, std::io::IoError,
+         image::Image, image::ImageError, image::PixelFormat, image::AlphaMode, image::ColorSpace, image::DecodeOptions,
+         image::png::decode as pngDecode,
+         imagediff::compareFlip, imagediff::FlipOptions, imagediff::FlipMap, imagediff::DiffError, imagediff::DiffErrorKind,
+         imagediff::viewingPixelsPerDegree,
+         image::Primaries, image::Transfer, Run, FlipTable, fillFlipExpected, img8, img16, imgF32 };
+export { flipCases, decodedOrNone };
+
+// A PNG fixture decoded, or None with `why` set.
+fn Optional<Image> decodedOrNone(const ref string path, bool keepGrey, ref string why) {
+    Result<DynamicArray<uint8>, IoError> read = readFile(path: path);
+    return match (give read) {
+        case Ok(value: bytes): {
+            DecodeOptions o = DecodeOptions.defaults();
+            o.keepGrey = keepGrey;
+            Result<Image, ImageError> d = pngDecode(bytes: bytes.view(), options: o);
+            := match (give d) {
+                case Ok(value: img): Optional::Some(value: give img);
+                case Err(error: e): { why = path + " does not decode: " + e.message(); := Optional::None; }
+            };
+        }
+        case Err(error: e): { why = path + " cannot be read: " + e.message(); := Optional::None; }
+    };
+}
+
+// A .map file: float32s, little-endian, row by row.
+fn FixedArray<float32> mapOf(const ref string path, ref string why) {
+    Result<DynamicArray<uint8>, IoError> read = readFile(path: path);
+    return match (give read) {
+        case Ok(value: bytes): {
+            isize n = bytes.length() / 4;
+            FixedArray<float32> m = FixedArray.make(size: n);
+            for (isize i = 0; i < n; i = i + 1) {
+                uint32 b = cast<uint32>(bytes[i * 4]) | (cast<uint32>(bytes[i * 4 + 1]) << 8)
+                         | (cast<uint32>(bytes[i * 4 + 2]) << 16) | (cast<uint32>(bytes[i * 4 + 3]) << 24);
+                m[i] = bitcast<float32>(b);
+            }
+            := give m;
+        }
+        case Err(error: e): { why = path + " cannot be read: " + e.message(); := FixedArray.make(size: 0); }
+    };
+}
+
+// How far apart two non-negative float32s are, in units in the last place.
+fn int64 ulps(float32 a, float32 b) {
+    int64 x = cast<int64>(bitcast<uint32>(a));
+    int64 y = cast<int64>(bitcast<uint32>(b));
+    return x > y ? x - y : y - x;
+}
+
+
+// The tolerance against NVIDIA's own FLIP.h, measured (AGENTS.imagediff.md § Decided, 3): natively on Windows the port
+// is FLIP.h's value for value, both built on the same C library; under emscripten's, which rounds `powf` and `expf`
+// its own way in the last bit, at most 13 values of a pair move, by at most 2.5e-6, and a mean by at most 3.0e-8 (the
+// six-pixel pair, one of whose values moved). Each bound is four times what was measured, and a value or a mean past it
+// fails.
+fn float64 valueTolerance() { return 0.00001; }
+fn float64 meanTolerance() { return 0.00000012; }
+
+fn void flipCases(ref Run run) {
+    FlipTable t = FlipTable.make();
+    fillFlipExpected(t: ref t);
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string name = t.name(i: i);
+        string pair = t.pair(i: i);
+        string why = "";
+        bool grey = t.channels(i: i) == 1;
+        Optional<Image> r = decodedOrNone(path: "fixtures/flip/" + pair + ".reference.png", keepGrey: grey, why: ref why);
+        Optional<Image> s = decodedOrNone(path: "fixtures/flip/" + pair + ".test.png", keepGrey: grey, why: ref why);
+        FixedArray<float32> want = mapOf(path: "fixtures/flip/" + name + ".map", why: ref why);
+        if (!why.isEmpty()) { run.fail(name: "flip: the pair " + name, why: why); }
+        match (give r) {
+            case Some(value: ri): {
+                match (give s) {
+                    case Some(value: si): { heldToReference(run: ref run, name: name, t: t, i: i, ri: ri, si: si, want: want); }
+                    case None: { }
+                };
+            }
+            case None: { match (give s) { case Some(value: unused): { } case None: { } }; }
+        };
+    }
+    nvidiaCase(run: ref run);
+    refusalCases(run: ref run);
+    channelCases(run: ref run);
+    poolCases(run: ref run);
+    optionCases(run: ref run);
+}
+
+// One pair against FLIP.h's map and mean: the map's size, every value within the tolerance, and the mean.
+fn void heldToReference(ref Run run, const ref string name, const ref FlipTable t, isize i, const ref Image ri,
+                        const ref Image si, const ref FixedArray<float32> want) {
+    FlipOptions o = FlipOptions.defaults();
+    o.pixelsPerDegree = t.ppd(i: i);
+    float32 ppd = o.pixelsPerDegree;
+    string label = "flip: " + name + " at ${ppd} pixels per degree";
+    Result<FlipMap, DiffError> got = compareFlip(reference: ri, test: si, options: o);
+    match (got) {
+        case Ok(value: m): {
+            isize w = m.width();
+            isize h = m.height();
+            isize tw = t.width(i: i);
+            isize th = t.height(i: i);
+            isize n = want.length();
+            if (w != tw || h != th || n != w * h) {
+                run.fail(name: label, why: "the map is ${w}x${h}, not ${tw}x${th}, against ${n} values of FLIP.h's");
+                return;
+            }
+            float64 maxAbs = 0.0;
+            int64 maxUlps = 0;
+            isize differ = 0;
+            isize past = 0;
+            isize firstPast = -1;
+            borrow m.errors() as e {
+                for (isize p = 0; p < w * h; p = p + 1) {
+                    float32 a = e[p];
+                    float32 b = want[p];
+                    if (bitcast<uint32>(a) != bitcast<uint32>(b)) {
+                        differ = differ + 1;
+                        float64 d = cast<float64>(a) - cast<float64>(b);
+                        if (d < 0.0) { d = -d; }
+                        if (!(d <= valueTolerance())) { past = past + 1; if (firstPast < 0) { firstPast = p; } }
+                        if (d > maxAbs) { maxAbs = d; }
+                        int64 u = ulps(a: a, b: b);
+                        if (u > maxUlps) { maxUlps = u; }
+                    }
+                }
+            }
+            float64 mean = m.mean();
+            float64 wantMean = t.mean(i: i);
+            float64 meanDiff = mean - wantMean;
+            float64 meanApart = meanDiff < 0.0 ? -meanDiff : meanDiff;
+            println(s: "flip-measure ${name} ${w}x${h}: ${differ} values differ, at most ${maxAbs} (${maxUlps} ulps); mean ${mean}, FLIP.h's ${wantMean}, apart by ${meanDiff}");
+            if (past > 0) {
+                isize x = firstPast % w;
+                isize y = firstPast / w;
+                run.fail(name: label + ": every value is FLIP.h's, within the tolerance",
+                         why: "${past} values are past it, the first at (${x}, ${y}); at most ${maxAbs} apart");
+            } else { run.pass(); }
+            if (!(meanApart <= meanTolerance())) {
+                run.fail(name: label + ": the mean is FLIP.h's, within the tolerance",
+                         why: "the mean is ${mean}, FLIP.h's ${wantMean}");
+            } else { run.pass(); }
+        }
+        case Err(error: e): { run.fail(name: label, why: "refused: " + e.message()); }
+    };
+}
+
+// NVIDIA's own pair, fetched by tools/fetch-flip.sh, held to NVIDIA's published mean to six decimals, as NVIDIA's own
+// test holds its C++ (src/tests/test.py at d3ab02a4: 0.159693). The files say no colour space, and NVIDIA's tool reads
+// every PNG as sRGB, so the test says so of each.
+fn void nvidiaCase(ref Run run) {
+    string name = "flip: NVIDIA's own pair, 1920x1080, has NVIDIA's published mean, 0.159693";
+    string why = "";
+    Optional<Image> r = decodedOrNone(path: "fixtures/nvidia/reference.png", keepGrey: false, why: ref why);
+    Optional<Image> s = decodedOrNone(path: "fixtures/nvidia/test.png", keepGrey: false, why: ref why);
+    if (!why.isEmpty()) { run.fail(name: name, why: why + " (run tools/fetch-flip.sh)"); }
+    match (give r) {
+        case Some(value: ri): {
+            match (give s) {
+                case Some(value: si): {
+                    ri.setColorSpace(space: ColorSpace.srgb());
+                    si.setColorSpace(space: ColorSpace.srgb());
+                    Result<FlipMap, DiffError> got = compareFlip(reference: ri, test: si, options: FlipOptions.defaults());
+                    match (got) {
+                        case Ok(value: m): {
+                            float64 mean = m.mean();
+                            float64 scaled = mean * 1000000.0;
+                            int64 sixDecimals = cast<int64>(scaled + 0.5);
+                            println(s: "flip-measure nvidia 1920x1080: mean ${mean}");
+                            if (sixDecimals == 159693) { run.pass(); } else { run.fail(name: name, why: "its mean is ${mean}"); }
+                        }
+                        case Err(error: e): { run.fail(name: name, why: "refused: " + e.message()); }
+                    };
+                }
+                case None: { }
+            };
+        }
+        case None: { match (give s) { case Some(value: unused): { } case None: { } }; }
+    };
+}
+
+fn void check(ref Run run, const ref string name, const ref string why) {
+    if (why.isEmpty()) { run.pass(); } else { run.fail(name: name, why: why); }
+}
+
+// "" when FLIP refused with `kind` and words holding `said`.
+fn string refusedAs(const ref Result<FlipMap, DiffError> got, DiffErrorKind kind, const ref string said) {
+    return match (got) {
+        case Ok(value: m): "it was not refused";
+        case Err(error: e): {
+            string words = e.message();
+            bool same = e.kind() == kind;
+            := !same ? "refused otherwise: '" + words + "'"
+                : (words.contains(substring: copy said) ? "" : "its words do not say '" + said + "': '" + words + "'");
+        }
+    };
+}
+
+// "" when FLIP answered.
+fn string answered(const ref Result<FlipMap, DiffError> got) {
+    return match (got) { case Ok(value: m): ""; case Err(error: e): "refused: " + e.message(); };
+}
+
+fn FixedArray<uint8> filled(isize n, uint8 v) {
+    FixedArray<uint8> s = FixedArray.make(size: n);
+    for (isize i = 0; i < n; i = i + 1) { s[i] = v; }
+    return s;
+}
+
+// `pixels` RGBA pixels of grey `v`, every alpha 255.
+fn FixedArray<uint8> rgba(isize pixels, uint8 v) {
+    FixedArray<uint8> s = filled(n: pixels * 4, v: v);
+    for (isize i = 3; i < s.length(); i = i + 4) { s[i] = 255ui8; }
+    return s;
+}
+
+fn void refusalCases(ref Run run) {
+    isize w = 6;
+    isize h = 4;
+    FixedArray<uint8> grey = rgba(pixels: w * h, v: 200ui8);
+    Image plain = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                       space: ColorSpace.srgb(), samples: grey);
+    FlipOptions o = FlipOptions.defaults();
+    {
+        Image other = img8(width: w + 1, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                           space: ColorSpace.srgb(), samples: rgba(pixels: (w + 1) * h, v: 200ui8));
+        Result<FlipMap, DiffError> got = compareFlip(reference: plain, test: other, options: o);
+        check(run: ref run, name: "flip: images of two sizes are refused as Size, naming both",
+              why: refusedAs(got: got, kind: DiffErrorKind::Size, said: "the reference is 6x4, the test 7x4"));
+        Image taller = img8(width: w, height: h + 2, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                            space: ColorSpace.srgb(), samples: rgba(pixels: w * (h + 2), v: 200ui8));
+        Result<FlipMap, DiffError> tall = compareFlip(reference: taller, test: plain, options: o);
+        check(run: ref run, name: "flip: images of one width and two heights are refused as Size",
+              why: refusedAs(got: tall, kind: DiffErrorKind::Size, said: "the reference is 6x6, the test 6x4"));
+    }
+    {
+        FixedArray<uint16> wide = FixedArray.make(size: w * h * 4);
+        for (isize i = 0; i < wide.length(); i = i + 1) { wide[i] = 51400ui16; }
+        Image deep = img16(width: w, height: h, format: PixelFormat::Rgba16Unorm, alpha: AlphaMode::Straight, samples: wide);
+        Result<FlipMap, DiffError> got = compareFlip(reference: deep, test: plain, options: o);
+        check(run: ref run, name: "flip: a 16-bit reference is refused as Format, naming the reference and its format",
+              why: refusedAs(got: got, kind: DiffErrorKind::Format, said: "FLIP is built for 8-bit images so far (R8Unorm, Rg8Unorm, Rgba8Unorm): the reference is Rgba16Unorm"));
+        FixedArray<float32> f = FixedArray.make(size: w * h * 4);
+        for (isize i = 0; i < f.length(); i = i + 1) { f[i] = 0.5f32; }
+        Image floats = imgF32(width: w, height: h, alpha: AlphaMode::Opaque, samples: f);
+        Result<FlipMap, DiffError> fl = compareFlip(reference: plain, test: floats, options: o);
+        check(run: ref run, name: "flip: a float test is refused as Format, naming the test",
+              why: refusedAs(got: fl, kind: DiffErrorKind::Format, said: ": the test is Rgba32Float"));
+    }
+    {
+        Image linear = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                            space: ColorSpace.linearSrgb(), samples: grey);
+        Result<FlipMap, DiffError> got = compareFlip(reference: plain, test: linear, options: o);
+        check(run: ref run, name: "flip: a linear test is refused as ColorSpace, naming its colour space",
+              why: refusedAs(got: got, kind: DiffErrorKind::ColorSpace, said: "the test's colour space is BT.709 primaries with a linear transfer"));
+        Image unknown = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                             space: ColorSpace.unspecified(), samples: grey);
+        Result<FlipMap, DiffError> un = compareFlip(reference: unknown, test: plain, options: o);
+        check(run: ref run, name: "flip: a reference with no colour space is refused as ColorSpace, never taken for sRGB",
+              why: refusedAs(got: un, kind: DiffErrorKind::ColorSpace, said: "the reference's colour space is unspecified primaries"));
+        ColorSpace p3 = ColorSpace.make(primaries: Primaries::DisplayP3, transfer: Transfer::Srgb);
+        Image wide = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight, space: p3,
+                          samples: grey);
+        Result<FlipMap, DiffError> pp = compareFlip(reference: plain, test: wide, options: o);
+        check(run: ref run, name: "flip: Display P3 with sRGB's transfer is refused as ColorSpace",
+              why: refusedAs(got: pp, kind: DiffErrorKind::ColorSpace, said: "Display P3 primaries"));
+    }
+    {
+        FixedArray<uint8> clear = rgba(pixels: w * h, v: 200ui8);
+        clear[(h - 1) * w * 4 + (w - 1) * 4 + 3] = 254ui8;
+        Image straight = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight,
+                              space: ColorSpace.srgb(), samples: clear);
+        Result<FlipMap, DiffError> got = compareFlip(reference: plain, test: straight, options: o);
+        check(run: ref run, name: "flip: a test whose last alpha is 254 is refused as Alpha, naming the test",
+              why: refusedAs(got: got, kind: DiffErrorKind::Alpha, said: "FLIP compares opaque pixels so far: the test holds an alpha below 255"));
+        Image premultiplied = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Premultiplied,
+                                   space: ColorSpace.srgb(), samples: clear);
+        Result<FlipMap, DiffError> pm = compareFlip(reference: premultiplied, test: plain, options: o);
+        check(run: ref run, name: "flip: a premultiplied reference with an alpha below 255 is refused as Alpha",
+              why: refusedAs(got: pm, kind: DiffErrorKind::Alpha, said: "the reference holds an alpha below 255"));
+        FixedArray<uint8> ga = filled(n: w * h * 2, v: 255ui8);
+        ga[1] = 0ui8;
+        Image greyAlpha = img8(width: w, height: h, format: PixelFormat::Rg8Unorm, alpha: AlphaMode::Straight,
+                               space: ColorSpace.srgb(), samples: ga);
+        Result<FlipMap, DiffError> gg = compareFlip(reference: greyAlpha, test: plain, options: o);
+        check(run: ref run, name: "flip: a grey reference's second channel is its alpha, refused below 255",
+              why: refusedAs(got: gg, kind: DiffErrorKind::Alpha, said: "the reference holds an alpha below 255"));
+        // an opaque image's alpha samples say nothing: the mode says every pixel is opaque
+        Image opaque = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque,
+                            space: ColorSpace.srgb(), samples: clear);
+        Result<FlipMap, DiffError> op = compareFlip(reference: plain, test: opaque, options: o);
+        check(run: ref run, name: "flip: an opaque image is compared whatever its alpha samples hold", why: answered(got: op));
+    }
+    {
+        FixedArray<uint8> none = FixedArray.make(size: 0);
+        Result<Image, ImageError> made = Image.fromSamples8(width: 0, height: 0, format: PixelFormat::Rgba8Unorm,
+                                                           alpha: AlphaMode::Straight, colorSpace: ColorSpace.srgb(),
+                                                           samples: give none);
+        match (give made) {
+            case Ok(value: empty): {
+                Result<FlipMap, DiffError> got = compareFlip(reference: empty, test: empty, options: o);
+                check(run: ref run, name: "flip: two images of no pixel are refused as Size",
+                      why: refusedAs(got: got, kind: DiffErrorKind::Size, said: "of at least one pixel"));
+            }
+            case Err(error: e): { run.pass(); }   // @kama/image makes no image of no pixel: nothing to refuse
+        };
+    }
+}
+
+// Grey is the same on all three channels, and an alpha of 255 is dropped: a grey image, grey with alpha, and RGBA of the
+// same grey give one map, value for value.
+fn void channelCases(ref Run run) {
+    isize w = 17;
+    isize h = 13;
+    FixedArray<uint8> g1 = FixedArray.make(size: w * h);
+    FixedArray<uint8> g2 = FixedArray.make(size: w * h);
+    for (isize i = 0; i < w * h; i = i + 1) { g1[i] = truncate<uint8>((i * 53) % 256); g2[i] = truncate<uint8>((i * 59 + 7) % 256); }
+    FixedArray<uint8> ga1 = FixedArray.make(size: w * h * 2);
+    FixedArray<uint8> ga2 = FixedArray.make(size: w * h * 2);
+    FixedArray<uint8> c1 = FixedArray.make(size: w * h * 4);
+    FixedArray<uint8> c2 = FixedArray.make(size: w * h * 4);
+    for (isize i = 0; i < w * h; i = i + 1) {
+        ga1[i * 2] = g1[i]; ga1[i * 2 + 1] = 255ui8;
+        ga2[i * 2] = g2[i]; ga2[i * 2 + 1] = 255ui8;
+        for (isize c = 0; c < 3; c = c + 1) { c1[i * 4 + c] = g1[i]; c2[i * 4 + c] = g2[i]; }
+        c1[i * 4 + 3] = 255ui8;
+        c2[i * 4 + 3] = 255ui8;
+    }
+    FlipOptions o = FlipOptions.defaults();
+    Image r1 = img8(width: w, height: h, format: PixelFormat::R8Unorm, alpha: AlphaMode::Opaque, space: ColorSpace.srgb(), samples: g1);
+    Image t1 = img8(width: w, height: h, format: PixelFormat::R8Unorm, alpha: AlphaMode::Opaque, space: ColorSpace.srgb(), samples: g2);
+    Image r2 = img8(width: w, height: h, format: PixelFormat::Rg8Unorm, alpha: AlphaMode::Straight, space: ColorSpace.srgb(), samples: ga1);
+    Image t2 = img8(width: w, height: h, format: PixelFormat::Rg8Unorm, alpha: AlphaMode::Straight, space: ColorSpace.srgb(), samples: ga2);
+    Image r4 = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight, space: ColorSpace.srgb(), samples: c1);
+    Image t4 = img8(width: w, height: h, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Straight, space: ColorSpace.srgb(), samples: c2);
+    Result<FlipMap, DiffError> a = compareFlip(reference: r1, test: t1, options: o);
+    Result<FlipMap, DiffError> b = compareFlip(reference: r2, test: t2, options: o);
+    Result<FlipMap, DiffError> c = compareFlip(reference: r4, test: t4, options: o);
+    check(run: ref run, name: "flip: a grey image, grey with alpha 255 and RGBA of the same grey give one map, value for value",
+          why: sameMaps(a: a, b: b, c: c));
+}
+
+fn string sameMaps(const ref Result<FlipMap, DiffError> a, const ref Result<FlipMap, DiffError> b,
+                   const ref Result<FlipMap, DiffError> c) {
+    string why = answered(got: a) + answered(got: b) + answered(got: c);
+    if (!why.isEmpty()) { return why; }
+    isize differ = 0;
+    float64 total = 0.0;
+    match (a) {
+        case Ok(value: ma): {
+            match (b) {
+                case Ok(value: mb): {
+                    match (c) {
+                        case Ok(value: mc): {
+                            for (isize y = 0; y < ma.height(); y = y + 1) {
+                                for (isize x = 0; x < ma.width(); x = x + 1) {
+                                    float32 va = ma.errorAt(x: x, y: y);
+                                    total = total + cast<float64>(va);
+                                    if (bitcast<uint32>(va) != bitcast<uint32>(mb.errorAt(x: x, y: y))) { differ = differ + 1; }
+                                    if (bitcast<uint32>(va) != bitcast<uint32>(mc.errorAt(x: x, y: y))) { differ = differ + 1; }
+                                }
+                            }
+                        }
+                        case Err(error: e): { }
+                    };
+                }
+                case Err(error: e): { }
+            };
+        }
+        case Err(error: e): { }
+    };
+    if (differ > 0) { return "${differ} values differ"; }
+    return total > 0.0 ? "" : "every value is 0, so the case holds nothing";
+}
+
+// The share above a threshold, counted from FLIP.h's own map of the noise pair: strictly above, and every pixel's.
+fn void poolCases(ref Run run) {
+    string why = "";
+    Optional<Image> r = decodedOrNone(path: "fixtures/flip/noise.reference.png", keepGrey: false, why: ref why);
+    Optional<Image> s = decodedOrNone(path: "fixtures/flip/noise.test.png", keepGrey: false, why: ref why);
+    FixedArray<float32> want = mapOf(path: "fixtures/flip/noise.map", why: ref why);
+    if (!why.isEmpty()) { run.fail(name: "flip: the noise pair for the share above a threshold", why: why); }
+    match (give r) {
+        case Some(value: ri): {
+            match (give s) {
+                case Some(value: si): {
+                    Result<FlipMap, DiffError> got = compareFlip(reference: ri, test: si, options: FlipOptions.defaults());
+                    match (got) {
+                        case Ok(value: m): { poolHeld(run: ref run, m: m, want: want); }
+                        case Err(error: e): { run.fail(name: "flip: the noise pair", why: "refused: " + e.message()); }
+                    };
+                }
+                case None: { }
+            };
+        }
+        case None: { match (give s) { case Some(value: unused): { } case None: { } }; }
+    };
+}
+
+fn void poolHeld(ref Run run, const ref FlipMap m, const ref FixedArray<float32> want) {
+    isize n = m.width() * m.height();
+    // thresholds from the port's own map: its largest value, one of its middle values (which ties with a pixel), half
+    // the largest, and 0
+    float32 largest = 0.0f32;
+    float32 middle = 0.0f32;
+    borrow m.errors() as e {
+        for (isize i = 0; i < n; i = i + 1) { if (e[i] > largest) { largest = e[i]; } }
+        middle = e[n / 2];
+    }
+    float32 below = largest * 0.5f32;
+    InlineArray<float32>#(4) thresholds = [0.0f32, below, middle, largest];
+    string bad = "";
+    for (isize k = 0; k < 4; k = k + 1) {
+        float32 at = thresholds[k];
+        isize counted = 0;
+        isize ties = 0;
+        borrow m.errors() as e {
+            for (isize i = 0; i < n; i = i + 1) {
+                if (e[i] > at) { counted = counted + 1; }
+                if (e[i] == at) { ties = ties + 1; }
+            }
+        }
+        isize got = m.countAbove(error: at);
+        float64 share = m.shareAbove(error: at);
+        float64 wantShare = cast<float64>(counted) / cast<float64>(n);
+        if (got != counted) { bad = bad + " above ${at}: ${got} counted, not ${counted};"; }
+        if (share != wantShare) { bad = bad + " above ${at}: a share of ${share}, not ${wantShare};"; }
+        if (k == 2 && ties == 0) { bad = bad + " the middle value ties with no pixel, so strictness is untested;"; }
+        if (k == 1 && (counted == 0 || counted == n)) { bad = bad + " half the largest splits no pixels;"; }
+    }
+    check(run: ref run, name: "flip: the share of pixels above a threshold counts those strictly above it, out of every pixel",
+          why: bad);
+    float64 none = m.shareAbove(error: largest);
+    float64 all = m.shareAbove(error: -1.0f32);
+    check(run: ref run, name: "flip: no pixel is above the largest error, and every pixel is above -1",
+          why: none == 0.0 && all == 1.0 ? "" : "above the largest: ${none}; above -1: ${all}");
+    float32 inside = m.errorAt(x: 3, y: 2);
+    float32 fromView = 0.0f32;
+    borrow m.errors() as e { fromView = e[2 * m.width() + 3]; }
+    float32 wanted = want[2 * m.width() + 3];
+    float32 left = m.errorAt(x: -1, y: 0);
+    float32 below0 = m.errorAt(x: 0, y: m.height());
+    float32 apart = inside - wanted;
+    check(run: ref run, name: "flip: errorAt reads the map row by row, and 0 outside it",
+          why: inside == fromView && inside > 0.0f32 && apart < 0.00001f32 && apart > -0.00001f32 && left == 0.0f32
+                  && below0 == 0.0f32
+              ? "" : "(3, 2) is ${inside}, the view's ${fromView}, FLIP.h's ${wanted}; outside ${left} and ${below0}");
+}
+
+fn void optionCases(ref Run run) {
+    FlipOptions o = FlipOptions.defaults();
+    float32 ppd = o.pixelsPerDegree;
+    float32 viewed = viewingPixelsPerDegree(distance: 0.7f32, screenWidth: 0.7f32, screenPixels: 3840.0f32);
+    float32 apart = ppd - 67.02064f32;
+    check(run: ref run, name: "flip: the default viewing conditions are NVIDIA's, 0.7 m from a 0.7 m screen of 3840 pixels, about 67.02 pixels per degree",
+          why: ppd == viewed && apart < 0.0001f32 && apart > -0.0001f32 ? "" : "the default is ${ppd}, the viewing conditions give ${viewed}");
+    float32 twice = viewingPixelsPerDegree(distance: 1.4f32, screenWidth: 0.7f32, screenPixels: 3840.0f32);
+    check(run: ref run, name: "flip: twice as far away is twice the pixels per degree",
+          why: twice > ppd * 1.9999f32 && twice < ppd * 2.0001f32 ? "" : "it is ${twice}, against ${ppd}");
+    isize w = 4;
+    isize h = 3;
+    Image a = img8(width: w, height: h, format: PixelFormat::R8Unorm, alpha: AlphaMode::Opaque, space: ColorSpace.srgb(),
+                   samples: filled(n: w * h, v: 10ui8));
+    Image b = img8(width: w, height: h, format: PixelFormat::R8Unorm, alpha: AlphaMode::Opaque, space: ColorSpace.srgb(),
+                   samples: filled(n: w * h, v: 90ui8));
+    InlineArray<float32>#(5) refused = [0.0f32, -1.0f32, 10000.5f32, bitcast<float32>(0x7FC00000ui32), bitcast<float32>(0x7F800000ui32)];
+    InlineArray<string>#(5) said = ["they are 0", "they are -1", "they are 10000.5", "they are", "they are"];
+    string bad = "";
+    for (isize k = 0; k < 5; k = k + 1) {
+        FlipOptions q = FlipOptions.defaults();
+        q.pixelsPerDegree = refused[k];
+        Result<FlipMap, DiffError> got = compareFlip(reference: a, test: b, options: q);
+        string why = refusedAs(got: got, kind: DiffErrorKind::Options, said: said[k]);
+        if (!why.isEmpty()) { float32 v = refused[k]; bad = bad + " ${v}: " + why + ";"; }
+    }
+    check(run: ref run, name: "flip: pixels per degree of 0, below 0, above 10000, NaN or infinite are refused as Options, naming them",
+          why: bad);
+    FlipOptions most = FlipOptions.defaults();
+    most.pixelsPerDegree = 10000.0f32;
+    Result<FlipMap, DiffError> edge = compareFlip(reference: a, test: b, options: most);
+    check(run: ref run, name: "flip: 10000 pixels per degree, the most, is compared", why: answered(got: edge));
+}

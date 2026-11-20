@@ -22,9 +22,15 @@ on a player's GPU is held to the same golden by FLIP, because real GPUs cover an
 
 ## Where things stand
 
-**Seeded on 2026-11-20 with `kama seed` on kama 0.9.978+g5e542c55, kyoten's pin.** DIFF-1, the exact comparison, is
-built ([SPEC.md](SPEC.md)). DIFF-2, FLIP on 8-bit sRGB images, is next ([ROADMAP.md](ROADMAP.md)), as kyoten's GFX-1
-part 6, step 3. Whether it is a first-party package is kama's to rule; the owner relays the request kyoten drafted
+**Seeded on 2026-11-20 with `kama seed` on kama 0.9.978+g5e542c55, kyoten's pin.** DIFF-1, the exact comparison, and
+DIFF-2, FLIP, standard (LDR), on 8-bit sRGB images, are built ([SPEC.md](SPEC.md)), as kyoten's GFX-1 part 6, step 3.
+Its first users, `@kama/graphics`' tests and `examples/cube`, call it next. The other rows are built as programs need
+them ([ROADMAP.md](ROADMAP.md)).
+
+**On a fresh machine, run `tools/fetch-flip.sh` once** before the gate: it fetches NVIDIA's own test pair, which the
+tests hold the port's mean to, and `FLIP.h`, which `tools/reference/run.sh` compiles into the reference program. The
+reference program is run by hand, after a change to the test pairs or to the reference itself, and what it writes is
+committed. Whether it is a first-party package is kama's to rule; the owner relays the request kyoten drafted
 (`../kyoten/.scratch/s41/imagediff-ruling-request.md`, machine-local).
 
 ## Decided
@@ -54,6 +60,27 @@ part 6, step 3. Whether it is a first-party package is kama's to rule; the owner
      folder, and the gate holds the port to NVIDIA's published mean on it;
    - the tolerance is what the port measures against the reference program, recorded, since FLIP's own
      `misc/precision.md` keeps one reference per implementation.
+   - **Settled while building DIFF-2, the same day, under the owner's word above:**
+     - the reference program built from FLIP.h at `d3ab02a4` gives 0.159693 on NVIDIA's pair, NVIDIA's published mean,
+       so it is NVIDIA's code as NVIDIA runs it;
+     - the test pairs: twelve, made from a fixed seed (edges, a ramp with noise, a single point, flat colours, colour
+       blocks, noise, an image smaller than either filter, one pixel, a wide short one, grey, RGBA), each at NVIDIA's
+       default viewing conditions, and three again at 30 and 120 pixels per degree, so the options reach the
+       arithmetic;
+     - measured: natively on Windows the port is FLIP.h value for value, debug and release; on wasm, emscripten's
+       `powf` and `expf` move at most 13 values of a pair by at most 2.5e-6, and a mean by at most 3.0e-8. The
+       tolerance is four times that, 1e-5 a value and 1.2e-7 a mean, and NVIDIA's pair is held to six decimals, as
+       NVIDIA's own test holds its C++;
+     - the tests program is not built with `reproducible-float`, so each leg uses its own C library, as a program
+       calling the package does; built with it, the program gave the same map on every test run natively and on wasm;
+     - an image whose colour space is unspecified is refused, never taken for sRGB, as `@kama/image` converts nothing
+       silently; a program reading NVIDIA's untagged PNGs says they are sRGB, as NVIDIA's tool assumes;
+     - an alpha mode of `Opaque` is taken at its word, whatever its alpha samples hold; any other mode is compared when
+       every alpha is 255, the picture an opaque one is, and refused otherwise;
+     - pixels per degree are above 0 and at most 10,000, about 150 times a 4K screen at arm's length, so a filter's
+       radius stays within what memory holds; anything else, NaN included, is refused as `Options`;
+     - the share above a threshold counts pixels strictly above it, and is a method of the map, so a caller asks for
+       any threshold without a second comparison.
 4. **Its licence is MIT OR Apache-2.0,** as every `@kama` package's, with NVIDIA's notice in `THIRD-PARTY-NOTICES.md`
    and in the header of each file the port holds.
 

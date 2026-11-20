@@ -1,0 +1,44 @@
+// The FLIP pairs tools/reference/run.sh made, and what NVIDIA's FLIP.h says of each (tests/src/flipexpected.kama fills
+// it).
+
+import { std::collections::DynamicArray };
+export { FlipTable };
+
+type resource FlipTable {
+    DynamicArray<string> names;
+    DynamicArray<string> pairs;
+    DynamicArray<float32> ppds;
+    DynamicArray<isize> widths;
+    DynamicArray<isize> heights;
+    DynamicArray<isize> channelCounts;
+    DynamicArray<float64> means;
+
+    public ctor make() {
+        this.names = DynamicArray.empty();
+        this.pairs = DynamicArray.empty();
+        this.ppds = DynamicArray.empty();
+        this.widths = DynamicArray.empty();
+        this.heights = DynamicArray.empty();
+        this.channelCounts = DynamicArray.empty();
+        this.means = DynamicArray.empty();
+    }
+
+    public fn void add(string name, string pair, isize width, isize height, isize channels, float32 ppd, float64 mean) {
+        this.names.add(item: give name);
+        this.pairs.add(item: give pair);
+        this.ppds.add(item: ppd);
+        this.widths.add(item: width);
+        this.heights.add(item: height);
+        this.channelCounts.add(item: channels);
+        this.means.add(item: mean);
+    }
+
+    public const fn isize count() { return this.names.length(); }
+    public const fn string name(isize i) { return copy this.names[i]; }
+    public const fn string pair(isize i) { return copy this.pairs[i]; }
+    public const fn float32 ppd(isize i) { return this.ppds[i]; }
+    public const fn isize width(isize i) { return this.widths[i]; }
+    public const fn isize height(isize i) { return this.heights[i]; }
+    public const fn isize channels(isize i) { return this.channelCounts[i]; }
+    public const fn float64 mean(isize i) { return this.means[i]; }
+}

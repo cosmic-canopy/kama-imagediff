@@ -5,7 +5,8 @@ tested. What comes next is [ROADMAP.md](ROADMAP.md), the decided design and its 
 [AGENTS.imagediff.md](AGENTS.imagediff.md) § Decided, and the history is the git log and [CHANGELOG.md](CHANGELOG.md).
 
 **Where it stands** (2026-11-20, kama 0.9.978): the exact comparison (DIFF-1), on every pixel format `@kama/image` holds,
-natively on Windows (debug and release) and on wasm under node. Not published.
+and FLIP, standard (LDR), on 8-bit sRGB images (DIFF-2), held to NVIDIA's own FLIP.h; natively on Windows (debug and
+release) and on wasm under node. Not published.
 
 ## Using it
 
@@ -73,6 +74,72 @@ never fails: two images that cannot be compared pixel by pixel are answered as s
 
 `formatName(format:)` and `colorSpaceName(space:)` give the names those words use, for a program that words its own.
 
+## FLIP
+
+`fn Result<FlipMap, DiffError> compareFlip(const ref Image reference, const ref Image test, const ref FlipOptions options)`
+is NVIDIA's FLIP, standard (LDR): a perceptual error for every pixel of `test` against `reference`, from 0 (the same) to
+1, which weighs a difference by how visible it is to a viewer at the given distance. It is a port of `src/cpp/FLIP.h`'s
+CPU path at NVIDIA's `d3ab02a4`, carrying NVIDIA's notice ([THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)).
+
+```kama fragment
+import { imagediff::compareFlip, imagediff::FlipOptions, imagediff::FlipMap, imagediff::DiffError };
+
+Result<FlipMap, DiffError> r = compareFlip(reference: golden, test: frame, options: FlipOptions.defaults());
+match (r) {
+    case Ok(value: m): { float64 mean = m.mean(); float64 visible = m.shareAbove(error: 0.5f32); }
+    case Err(error: e): { println(s: e.message()); }
+};
+```
+
+**What it is built for, so far:** two images of one size, of at least one pixel, each 8-bit (`R8Unorm`, `Rg8Unorm` or
+`Rgba8Unorm`), in sRGB (`Bt709` primaries with the `Srgb` transfer), and opaque: an alpha mode of `Opaque`, or every
+alpha 255. Grey is the same on all three channels, and an alpha of 255 is dropped, as NVIDIA's tool reads a PNG. Each
+sample is taken to linear by FLIP's own sRGB decode (each sample / 255 first), as NVIDIA's tool takes a PNG. Anything
+else is refused with a `DiffError` naming what it lacks (`DiffErrorKind`, `@nonExhaustive`):
+
+| kind | when | its words, for example |
+|---|---|---|
+| `Size` | the sizes differ, or an image has no pixel | "FLIP compares two images of one size, of at least one pixel: the reference is 6x4, the test 7x4" |
+| `Format` | an image is not 8-bit | "FLIP is built for 8-bit images so far (R8Unorm, Rg8Unorm, Rgba8Unorm): the reference is Rgba16Unorm" |
+| `ColorSpace` | an image is not sRGB, an unspecified colour space included: nothing is taken for sRGB unsaid | "FLIP is built for sRGB images so far (BT.709 primaries with the sRGB transfer): the test's colour space is BT.709 primaries with a linear transfer" |
+| `Alpha` | an image that is not `Opaque` holds an alpha below 255 | "FLIP compares opaque pixels so far: the test holds an alpha below 255" |
+| `Options` | pixels per degree not above 0 and at most 10,000, or not a number | "FLIP's pixels per degree are above 0 and at most 10000: they are 0" |
+
+`Format`, `ColorSpace` and `Alpha` name inputs the roadmap builds for (HDR-FLIP, more depths and colour spaces), and
+building one removes its refusal. A program whose PNG names no colour space, as NVIDIA's test images do, says what it is
+(`image.setColorSpace(space: ColorSpace.srgb())`) before comparing.
+
+**`FlipOptions`**, a value: `pixelsPerDegree`, the viewing conditions. `FlipOptions.defaults()` is NVIDIA's: 0.7 m from
+a screen 0.7 m wide showing 3,840 pixels across, about 67.02 pixels per degree.
+`viewingPixelsPerDegree(distance:, screenWidth:, screenPixels:)` gives it for other conditions, as FLIP.h's
+`calculatePPD`.
+
+**`FlipMap`**, the answer:
+
+| method | what |
+|---|---|
+| `width()`, `height()` | the images' size |
+| `errors()` | every pixel's error, row by row from the top left, a `ConstView<float32>` (`borrow m.errors() as e { … }`) |
+| `errorAt(x:, y:)` | one pixel's error; 0 outside the image |
+| `mean()` | the mean error, summed in a double row by row, as FLIP.h at `d3ab02a4` sums it |
+| `countAbove(error:)`, `shareAbove(error:)` | how many pixels' error is strictly above `error`, and that as a share of every pixel, 0 to 1: what a mean averages away, such as one missing highlight. FLIP itself reports no such number |
+
+**How exactly it is FLIP.h's.** The arithmetic is float32, in FLIP.h's order, with each constant FLIP.h folds in float32
+divided at run time from the same operands. Held to NVIDIA's own FLIP.h, compiled into this package's reference program
+(`tools/reference/`) on its 15 test runs (12 pairs, three at other viewing conditions):
+- natively on Windows, debug and release, the port's map is FLIP.h's value for value, and its mean the same double: both
+  are built on the same C library;
+- on wasm, debug and release, emscripten's C library rounds `powf` and `expf` its own way in the last bit, so a few
+  values move: at most 13 of a pair's, by at most 2.5e-6, and a mean by at most 3.0e-8 (the six-pixel pair, one of
+  whose values moved). The tests' tolerance is four times that: 1e-5 a value, 1.2e-7 a mean;
+- on NVIDIA's own pair, 1920 x 1080, the mean is 0.159693 to six decimals, NVIDIA's published number, on every leg.
+  Natively the release build's mean there differs from the debug build's by 2.6e-13 (0.15969267858303 against
+  0.15969267858276), within the tolerance.
+
+A program built with kama's `reproducible-float` takes `powf` and `expf` from musl on every target, so its maps agree
+across targets, value for value, and differ from a platform C library's in the last bit as wasm's do: measured, the
+tests program built with it gave the same map and mean on every test run natively on Windows and on wasm.
+
 ## Tests
 
 `tools/test.sh` is the gate: the roadmap's shape, `kama check` on the package and its tests, then the tests program,
@@ -81,3 +148,11 @@ passes only on its count line, `imagediff tests: <n> cases, 0 failed`.
 
 - `tests/src/exact.kama`: every verdict at every pixel format, the first pixel in row order, the samples as numbers,
   floats by their bits, the colour space's parts, alpha modes by their meaning, and the words. 43 cases.
+- `tests/src/flip.kama`: the port held to FLIP.h's map value by value and to its mean on every test run in
+  `tests/fixtures/flip/` (`tests/src/flipexpected.kama`, both written by `tools/reference/run.sh`), within the tolerance
+  above; NVIDIA's own pair held to NVIDIA's published mean; every refusal and its words; grey, grey with alpha and RGBA
+  giving one map; the share above a threshold; the viewing conditions. 51 cases.
+- **The test pairs are this package's own,** made by the reference program from a fixed seed: edges, a ramp with noise,
+  a single point, flat colours, colour blocks, noise, images smaller than either filter and one pixel, grey, and RGBA.
+  NVIDIA's own pair states no licence of its own, so it is never committed: `tools/fetch-flip.sh` fetches it once per
+  machine, pinned by SHA-256, into `tests/fixtures/nvidia/`, and the gate fails until it has.

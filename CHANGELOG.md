@@ -11,6 +11,13 @@ this package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   them, answering a size, a format, a colour space or an alpha mode that differs, or how many pixels differ, the first
   one in row order and both its samples, in numbers and in words.
 - `formatName` and `colorSpaceName`: the names those words use.
+- `compareFlip`, `FlipOptions`, `FlipMap`, `FlipErrors`, `DiffError` and `DiffErrorKind`: NVIDIA's FLIP, standard
+  (LDR), ported from `FLIP.h` at `d3ab02a4`, on 8-bit sRGB images, with its error map, its mean summed in a double, and
+  the count and share of pixels above an error; any other image refused with what it lacks. Held to NVIDIA's own FLIP.h:
+  value for value natively on Windows, within 1e-5 a value on wasm, and to NVIDIA's published mean on its own pair.
+- `viewingPixelsPerDegree`: the viewing conditions as pixels per degree, as FLIP.h's `calculatePPD`.
+- `tools/fetch-flip.sh`, NVIDIA's FLIP fetched at a pinned commit for the reference program and the tests, never
+  committed; `tools/reference/`, the reference program on NVIDIA's own FLIP.h that writes the tests' expected maps.
 
 ### Notes
 
