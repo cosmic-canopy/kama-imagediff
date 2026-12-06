@@ -13,6 +13,6 @@
   },
   "dependencies": {
     "@kama/imagediff": { "path": ".." },
-    "@kama/image": { "path": "../../kama-image" }
+    "@kama/image": { "version": "^0.1.0" }
   }
 }

@@ -4,9 +4,9 @@ What this package **is**, written after each piece lands. Never speculative: wha
 tested. What comes next is [ROADMAP.md](ROADMAP.md), the decided design and its reasons are
 [AGENTS.imagediff.md](AGENTS.imagediff.md) § Decided, and the history is the git log and [CHANGELOG.md](CHANGELOG.md).
 
-**Where it stands** (2026-11-20, kama 0.9.978): the exact comparison (DIFF-1), on every pixel format `@kama/image` holds,
-and FLIP, standard (LDR), on 8-bit sRGB images (DIFF-2), held to NVIDIA's own FLIP.h; natively on Windows (debug and
-release) and on wasm under node. Not published.
+**Where it stands** (2026-12-06, kama 0.9.1073): the exact comparison (DIFF-1), on every pixel format `@kama/image`
+holds, and FLIP, standard (LDR), on 8-bit sRGB images (DIFF-2), held to NVIDIA's own FLIP.h; natively on Windows x64,
+macOS arm64 and Linux aarch64 (debug and release) and on wasm under node. Not published.
 
 ## Using it
 
@@ -132,13 +132,21 @@ divided at run time from the same operands. Held to NVIDIA's own FLIP.h, compile
 - on wasm, debug and release, emscripten's C library rounds `powf` and `expf` its own way in the last bit, so a few
   values move: at most 13 of a pair's, by at most 2.5e-6, and a mean by at most 3.0e-8 (the six-pixel pair, one of
   whose values moved). The tests' tolerance is four times that: 1e-5 a value, 1.2e-7 a mean;
+- natively on arm64, debug, Linux's C library moves the same values emscripten's does, and Apple's rounds more of them
+  its own way: at most 305 of a pair's, by at most 1.24e-5, and a mean by at most 1.2e-8. The tests' tolerance there is
+  four times the most either moved: 5e-5 a value, 1.2e-7 a mean;
+- natively on arm64, release, clang fuses a multiply and an add into one fused multiply-add, rounding once where FLIP.h
+  rounds twice; x86-64's baseline and wasm have no such instruction. Most of a pair's values move, by at most 7.2e-4,
+  and a mean by at most 2.3e-5 (the edge pair), on macOS and Linux alike. The tests' tolerance there is four times
+  that: 2.9e-3 a value, 9.2e-5 a mean;
 - on NVIDIA's own pair, 1920 x 1080, the mean is 0.159693 to six decimals, NVIDIA's published number, on every leg.
   Natively the release build's mean there differs from the debug build's by 2.6e-13 (0.15969267858303 against
   0.15969267858276), within the tolerance.
 
-A program built with kama's `reproducible-float` takes `powf` and `expf` from musl on every target, so its maps agree
-across targets, value for value, and differ from a platform C library's in the last bit as wasm's do: measured, the
-tests program built with it gave the same map and mean on every test run natively on Windows and on wasm.
+A program built with kama's `reproducible-float` takes `powf` and `expf` from musl on every target and fuses no
+multiply-add, so its maps agree across targets, value for value, and differ from a platform C library's in the last
+bit as wasm's do: measured, the tests program built with it gave the same map and mean on every test run natively on
+Windows, natively on macOS and Linux arm64, debug and release, and on wasm.
 
 ## Tests
 

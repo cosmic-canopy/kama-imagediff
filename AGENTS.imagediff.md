@@ -34,6 +34,12 @@ reference program is run by hand, after a change to the test pairs or to the ref
 committed. kama ruled it a first-party package on 2026-11-20 (kama `b9d0e2bc`, its `docs/packages.md`), at the owner's
 request.
 
+**On 2026-12-06 the gate is green on kama 0.9.1073 and on the floor, 0.9.978,** natively on macOS arm64 and Linux
+aarch64 and on wasm, each debug and release, with arm64's own tolerance (Decided, 5). The manifest depends on
+`@kama/image` `^0.1.0` from the registry, as a published package must. A consumer that names `@kama/image` by `path`
+beside it is refused ("mix an exact pin and a version range — use the same form"): it depends on `^0.1.0` as well, and
+points at a local checkout with `overrides` in a git-ignored `kama.local.json` (both measured on 0.9.1073).
+
 ## Decided
 
 1. **Decided on 2026-11-20: the interface is general from the first commit, and the build is only what its first users
@@ -84,6 +90,25 @@ request.
        any threshold without a second comparison.
 4. **Its licence is MIT OR Apache-2.0,** as every `@kama` package's, with NVIDIA's notice in `THIRD-PARTY-NOTICES.md`
    and in the header of each file the port holds.
+5. **Decided on 2026-12-06: arm64 is held to a tolerance of its own** (the owner: "go ahead with imagediff, arm64
+   tolerance and README"). The gate's first run on arm64, on kama 0.9.1073, failed natively, past 3's tolerance, which
+   was measured on Windows x64 and wasm alone.
+   - **Measured on macOS (Apple silicon) and on Linux aarch64, debug and release, kama 0.9.1073:**
+     - release: clang's default `-ffp-contract=on` fuses a multiply and an add into one fused multiply-add, rounding
+       once where FLIP.h, built with `-ffp-contract=off`, rounds twice; x86-64's baseline and wasm have no such
+       instruction, and kama turns contraction off only under `reproducible-float`. Most of a pair's values move (up
+       to 2,645 of the 3,072 of noise at 120 pixels per degree), by at most 7.2e-4, and a mean by at most 2.3e-5,
+       both on the edge pair, and both the same on macOS and Linux;
+     - debug: a debug build does not contract, since kama's overflow checks keep the multiply and the add apart (kama's
+       `docs/targets.md` § `reproducible-float`). Linux's C library moves the same values emscripten's does. Apple's
+       rounds `powf` and `expf` its own way more often: at most 305 values of a pair, by at most 1.24e-5, and a mean
+       by at most 1.2e-8;
+     - built with `reproducible-float`, both systems give wasm's map and mean on every test run, debug and release.
+   - **So the tests stay built as a consumer's program is** (3), and each bound is four times what the legs it covers
+     measured. On arm64: 5e-5 a value and 1.2e-7 a mean in debug, 2.9e-3 and 9.2e-5 in release. Everywhere else 3's
+     bounds stand. `tests/src/flip.kama` chooses them with `@compileFor(ARCH_AARCH64, …)`. NVIDIA's pair keeps its six
+     decimals on every leg.
+   - A program that needs FLIP.h's own numbers on arm64 builds with `reproducible-float` (SPEC.md § FLIP).
 
 ## Where the truth is
 

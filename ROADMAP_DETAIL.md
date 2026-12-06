@@ -19,3 +19,7 @@ request, as it ruled `@kama/image`.
 **What it needs:**
 - `tests/` green on every target the package claims;
 - the README and the description written for the registry.
+
+**Where it is (2026-12-06):** the README is written; the gate is green on kama 0.9.1073 and on the floor, 0.9.978,
+natively on macOS arm64 and Linux aarch64 and on wasm, with arm64's own tolerance (AGENTS.imagediff.md § Decided, 5).
+What is left is the Windows x64 leg on 0.9.1073, then the publish.

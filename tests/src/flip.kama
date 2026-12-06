@@ -53,13 +53,23 @@ fn int64 ulps(float32 a, float32 b) {
 }
 
 
-// The tolerance against NVIDIA's own FLIP.h, measured (AGENTS.imagediff.md § Decided, 3): natively on Windows the port
-// is FLIP.h's value for value, both built on the same C library; under emscripten's, which rounds `powf` and `expf`
-// its own way in the last bit, at most 13 values of a pair move, by at most 2.5e-6, and a mean by at most 3.0e-8 (the
-// six-pixel pair, one of whose values moved). Each bound is four times what was measured, and a value or a mean past it
-// fails.
-fn float64 valueTolerance() { return 0.00001; }
-fn float64 meanTolerance() { return 0.00000012; }
+// The tolerance against NVIDIA's own FLIP.h, measured (AGENTS.imagediff.md § Decided, 3 and 5). Each bound is four
+// times the most a leg it covers moved, and a value or a mean past it fails:
+// - natively on x86-64 and on wasm: natively on Windows the port is FLIP.h's value for value, both built on the same C
+//   library; under emscripten's, which rounds `powf` and `expf` its own way in the last bit, at most 13 values of a pair
+//   move, by at most 2.5e-6, and a mean by at most 3.0e-8 (the six-pixel pair, one of whose values moved);
+// - on arm64, debug: Linux's C library moves what emscripten's does, and Apple's rounds more of them its own way: at most
+//   305 values of a pair, by at most 1.24e-5, and a mean by at most 1.2e-8;
+// - on arm64, release: clang contracts a multiply and an add into one fused multiply-add, one rounding where FLIP.h,
+//   built with `-ffp-contract=off`, rounds twice, and a debug build's overflow checks keep apart. Most of a pair's values
+//   move, by at most 7.2e-4, and a mean by at most 2.3e-5 (the edge pair), on macOS and Linux alike. Built with
+//   `reproducible-float`, which turns contraction off, both systems give wasm's map and mean, debug and release.
+@compileFor(!ARCH_AARCH64) fn float64 valueTolerance() { return 0.00001; }
+@compileFor(!ARCH_AARCH64) fn float64 meanTolerance() { return 0.00000012; }
+@compileFor(ARCH_AARCH64, !RELEASE) fn float64 valueTolerance() { return 0.00005; }
+@compileFor(ARCH_AARCH64, !RELEASE) fn float64 meanTolerance() { return 0.00000012; }
+@compileFor(ARCH_AARCH64, RELEASE) fn float64 valueTolerance() { return 0.0029; }
+@compileFor(ARCH_AARCH64, RELEASE) fn float64 meanTolerance() { return 0.000092; }
 
 fn void flipCases(ref Run run) {
     FlipTable t = FlipTable.make();
