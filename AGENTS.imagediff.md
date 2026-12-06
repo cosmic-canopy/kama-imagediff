@@ -35,10 +35,11 @@ committed. kama ruled it a first-party package on 2026-11-20 (kama `b9d0e2bc`, i
 request.
 
 **On 2026-12-06 the gate is green on kama 0.9.1073 and on the floor, 0.9.978,** natively on macOS arm64 and Linux
-aarch64 and on wasm, each debug and release, with arm64's own tolerance (Decided, 5). The manifest depends on
-`@kama/image` `^0.1.0` from the registry, as a published package must. A consumer that names `@kama/image` by `path`
-beside it is refused ("mix an exact pin and a version range — use the same form"): it depends on `^0.1.0` as well, and
-points at a local checkout with `overrides` in a git-ignored `kama.local.json` (both measured on 0.9.1073).
+aarch64 and on wasm, each debug and release, with arm64's own tolerance (Decided, 5), and on 0.9.1073 natively on
+Windows x64 and on wasm, each debug and release, with 3's: 94 cases on every leg. The manifest depends on `@kama/image`
+`^0.1.0` from the registry, as a published package must. A consumer that names `@kama/image` by `path` beside it is
+refused ("mix an exact pin and a version range — use the same form"): it depends on `^0.1.0` as well, and points at a
+local checkout with `overrides` in a git-ignored `kama.local.json` (both measured on 0.9.1073).
 
 ## Decided
 
