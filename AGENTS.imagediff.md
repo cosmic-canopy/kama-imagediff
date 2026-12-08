@@ -143,3 +143,10 @@ Closure (it names no `UTF8ToString`).
 
 On Windows, drive kama from msys2 UCRT64 (kama's `docs/platforms/windows.md`), from `bash -lic` so `emcc` and `node`
 are on the `PATH`. Where `kama` is not on the `PATH`, use kyoten's pin: `KAMA=../kyoten/.kama-pin/kama.exe tools/test.sh`.
+
+**CI runs the gate** (`.github/workflows/ci.yml`) on GitHub's hosted runners, Linux, Windows and macOS, on `main`'s
+newest commit, a newer push cancelling the run before it, and a change to docs alone, but the roadmap, running nothing.
+It builds the kama `.kama-version` pins, and no other, cached by its commit, and each FAIL line is an annotation
+carrying the output after it (`.github/annotate.awk`, kyoten's). A bump is a commit of its own, made with the gate green
+on the new compiler, that moves the pin and raises every manifest's `"kama"` minimum to it (kyoten's web-and-native.md
+§ Decided, 2026-12-08).
