@@ -2,7 +2,7 @@
   "name": "imagedifftests",
   "version": "0.1.0",
   "kind": "executable",
-  "kama": ">=0.9.1085",
+  "kama": ">=0.9.1103",
   "description": "@kama/imagediff's tests: every comparison held to its answer, on every leg",
   "entry": "src/main.kama",
   "embedFiles": ["fixtures@/fixtures"],
