@@ -8,7 +8,7 @@
 #   tools/test.sh
 #
 # Run it from msys2 UCRT64 on Windows (bash -lic, so emcc and node are on PATH for the wasm leg), or any shell elsewhere.
-# A leg with no `emcc` or `node` is skipped, and says so.
+# A leg with no `emcc` or `node` is skipped, and says so. Every failure is a FAIL line.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,6 +26,28 @@ fi
 
 failed=0
 step() { echo; echo "== $*"; }
+# Every failure the gate meets is a FAIL line, which CI annotates as it is printed (.github/annotate.awk): kama's own
+# errors and a build's log print none. `must` runs a command the gate holds to pass and names it when it does not;
+# `quiet` drops a command's output but not must's FAIL line; `buildFailed` shows a failed build's last lines, then
+# names it. From kyoten's tools/test.sh.
+must() {
+    local what="$1"; shift
+    "$@" && return 0
+    echo "FAIL $what: exit $?"
+    failed=1
+}
+quiet() { "$@" > /dev/null; }
+buildFailed() {
+    local what="$1" log="$2"
+    tail -n 20 "$log"
+    echo "FAIL $what did not build: its log is $log"
+    failed=1
+}
+gateCase() {
+    local name="$1" want="$2" got="$3"
+    if [ "$got" = "$want" ]; then echo "ok   gate: $name"
+    else echo "FAIL gate: $name: said '$got', where '$want'"; failed=1; fi
+}
 # A run's last line is its count; a run that ends without one ended early, whatever its exit status.
 counted() {
     local log="$1" leg="$2"
@@ -35,8 +57,21 @@ counted() {
     fi
 }
 
+step "the gate's own verdicts, crafted"
+mkdir -p tests/out
+gateCase "a command that passes says nothing" "failed=0" "$(failed=0; must "a pass" true; echo "failed=$failed")"
+gateCase "a command that fails is named with its exit status, and the gate goes on" \
+    "FAIL a refusal: exit 3"$'\n'"failed=1" "$(failed=0; must "a refusal" sh -c 'exit 3'; echo "failed=$failed")"
+gateCase "a quiet command's output is dropped, and its failure still named" \
+    "FAIL a quiet refusal: exit 4"$'\n'"failed=1" \
+    "$(failed=0; must "a quiet refusal" quiet sh -c 'echo said; exit 4'; echo "failed=$failed")"
+printf 'line %s\n' 1 2 3 > tests/out/crafted-build.log
+gateCase "a failed build shows its log's end, then is named, and the gate goes on" \
+    $'line 1\nline 2\nline 3\n'"FAIL the crafted program did not build: its log is tests/out/crafted-build.log"$'\n'"failed=1" \
+    "$(failed=0; buildFailed "the crafted program" tests/out/crafted-build.log; echo "failed=$failed")"
+
 step "the roadmap"
-sh tools/check-roadmap.sh || failed=1
+must "tools/check-roadmap.sh" sh tools/check-roadmap.sh
 
 # NVIDIA's own pair, which the tests hold the FLIP port to NVIDIA's published mean on, is fetched, never committed
 # (AGENTS.imagediff.md § Decided, 3). Without it the tests fail that case; this says why first.
@@ -49,15 +84,20 @@ else
 fi
 
 step "kama check"
-"$KAMA" pkg install kama.json >/dev/null
-"$KAMA" check kama.json || failed=1
-"$KAMA" pkg install tests/kama.json >/dev/null
-"$KAMA" check tests/kama.json || failed=1
+for manifest in kama.json tests/kama.json; do
+    must "kama pkg install $manifest" quiet "$KAMA" pkg install "$manifest"
+    must "kama check $manifest" "$KAMA" check "$manifest"
+done
 
 for mode in debug release; do
     step "native, $mode"
     flag=; [ "$mode" = release ] && flag=--release
-    "$KAMA" build tests/kama.json $flag -o "tests/out/native-$mode/imagedifftests$EXE" >/dev/null
+    mkdir -p "tests/out/native-$mode"
+    rm -f "tests/out/native-$mode/imagedifftests$EXE"
+    if ! "$KAMA" build tests/kama.json $flag -o "tests/out/native-$mode/imagedifftests$EXE" > "tests/out/build-native-$mode.log" 2>&1; then
+        buildFailed "the tests program, native, $mode," "tests/out/build-native-$mode.log"
+        continue
+    fi
     log="tests/out/native-$mode.log"
     (cd tests && "./out/native-$mode/imagedifftests$EXE") > "$log" 2>&1 || true
     grep -E '^(FAIL|imagediff tests:)' "$log" || true
@@ -70,7 +110,13 @@ for mode in debug release; do
     step "wasm, $mode, under node"
     if command -v emcc >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
         flag=; [ "$mode" = release ] && flag=--release
-        "$KAMA" build tests/kama.json $flag --target WASM -o "tests/out/wasm-$mode/imagedifftests.js" >/dev/null
+        mkdir -p "tests/out/wasm-$mode"
+        rm -f "tests/out/wasm-$mode/imagedifftests.js"
+        if ! "$KAMA" build tests/kama.json $flag --target WASM -o "tests/out/wasm-$mode/imagedifftests.js" \
+                > "tests/out/build-wasm-$mode.log" 2>&1; then
+            buildFailed "the tests program for the web, $mode," "tests/out/build-wasm-$mode.log"
+            continue
+        fi
         log="tests/out/wasm-$mode.log"
         (cd tests && node "out/wasm-$mode/imagedifftests.js") > "$log" 2>&1 || true
         grep -E '^(FAIL|imagediff tests:)' "$log" || true
