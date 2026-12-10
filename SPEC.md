@@ -4,9 +4,10 @@ What this package **is**, written after each piece lands. Never speculative: wha
 tested. What comes next is [ROADMAP.md](ROADMAP.md), the decided design and its reasons are
 [AGENTS.imagediff.md](AGENTS.imagediff.md) § Decided, and the history is the git log and [CHANGELOG.md](CHANGELOG.md).
 
-**Where it stands** (2026-12-06, kama 0.9.1073): the exact comparison (DIFF-1), on every pixel format `@kama/image`
-holds, and FLIP, standard (LDR), on 8-bit sRGB images (DIFF-2), held to NVIDIA's own FLIP.h; natively on Windows x64,
-macOS arm64 and Linux aarch64 (debug and release) and on wasm under node. Not published.
+**Where it stands** (2026-12-10, kama 0.9.1111): the exact comparison (DIFF-1), on every pixel format `@kama/image`
+holds, and FLIP, standard (LDR), on 8-bit sRGB images (DIFF-2), held to NVIDIA's own FLIP.h; natively and on wasm under
+node, debug and release: on Windows x64, macOS arm64 and Linux x64 with kama 0.9.1111, and on Linux aarch64 with
+0.9.1073. Published as 0.1.0 (2026-12-10).
 
 ## Using it
 

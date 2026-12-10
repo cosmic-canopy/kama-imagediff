@@ -41,6 +41,11 @@ Windows x64 and on wasm, each debug and release, with 3's: 94 cases on every leg
 refused ("mix an exact pin and a version range — use the same form"): it depends on `^0.1.0` as well, and points at a
 local checkout with `overrides` in a git-ignored `kama.local.json` (both measured on 0.9.1073).
 
+**0.1.0 is published (2026-12-10)** with the floor at 0.9.1111: kyoten's pin, which each bump raises (the owner's rule
+of 2026-12-08), and kama's latest release that day. The gate is green on it natively and on wasm, debug and release, on
+macOS arm64 with the release's own binary and in CI on Linux x64 and Windows x64. The package leaves out `tools/`, as
+every sibling's does, and `.github/` and `.kama-version`: the gate and CI belong to the repository.
+
 ## Decided
 
 1. **Decided on 2026-11-20: the interface is general from the first commit, and the build is only what its first users

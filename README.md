@@ -11,8 +11,8 @@ kama pkg add kama.json @kama/imagediff --version ^0.1.0
 ```
 
 A program depends on both: an image comes from `@kama/image`, a PNG decoded or a frame read back, and this package
-compares two of them. Needs **kama ≥ 0.9.978**, declared as `"kama": ">=0.9.978"` in the manifest, so an older compiler
-is refused by name rather than failing inside the source.
+compares two of them. Needs **kama ≥ 0.9.1111**, declared as `"kama": ">=0.9.1111"` in the manifest, so an older
+compiler is refused by name rather than failing inside the source.
 
 ```kama
 import { core::println, image::Image,

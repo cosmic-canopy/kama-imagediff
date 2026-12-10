@@ -9,7 +9,8 @@
   "kama": ">=0.9.1111",
   "publish": {
     "exclude": [
-      ".claude/", "AGENTS.md", "AGENTS.package.md", "AGENTS.imagediff.md", "CLAUDE.md", "KAMA_GAPS.md"
+      ".claude/", ".github/", ".kama-version", "AGENTS.md", "AGENTS.package.md", "AGENTS.imagediff.md", "CLAUDE.md",
+      "KAMA_GAPS.md", "tools/"
     ]
   },
   "modules": {

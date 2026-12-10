@@ -37,9 +37,3 @@ tests need next is built as a program needs it, from the rows below.
 | DIFF-8 | **SSIM**, written from its paper, since dssim's code is AGPL | [decided, 1](AGENTS.imagediff.md#decided) |
 | DIFF-9 | **Masks, and Filament's shift search** | [decided, 1](AGENTS.imagediff.md#decided) |
 | DIFF-10 | **A command-line tool**, as Filament's `diffimg` and NVIDIA's `flip` | [decided, 1](AGENTS.imagediff.md#decided) |
-
-## ALONGSIDE
-
-| id | item | why |
-|---|---|---|
-| DIFF-11 | *Claimed: the Mac, 2026-12-10.* **The first publish**, once the tests are green on every target the package claims | [detail](ROADMAP_DETAIL.md#publish) |
